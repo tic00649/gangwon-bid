@@ -29,7 +29,7 @@ def call_api(url, params, max_pages=3):
             resp = d.get('response') or d.get('응답') or {}
             hdr = resp.get('header') or resp.get('헤더') or {}
             if str(hdr.get('resultCode', '')) not in ('', '00'):
-                print('API:', op, hdr.get('resultMsg'), flush=True); break
+                break
             body = resp.get('body') or {}
             items = body.get('items') or body.get('항목') or []
             if isinstance(items, dict): items = items.get('item') or items.get('항목') or []
@@ -38,8 +38,8 @@ def call_api(url, params, max_pages=3):
             out.extend(items)
             if len(out) >= int(body.get('totalCount', len(items))): break
             time.sleep(0.1)
-        except Exception as ex:
-            print('ERR:', op, type(ex).__name__, flush=True); break
+        except Exception:
+            break
     return out
 
 def is_gw(txt):
@@ -80,7 +80,10 @@ def fetch_notices():
         if pd.isna(lrate) or lrate <= 0:
             m = re.search(r'(\d{2}(?:\.\d+)?)', str(it.get('sucsfbidMthdNm','')))
             lrate = float(m.group(1)) if m else 88.0
-        aval = sum(float(pd.to_numeric(bi.get(k), errors='coerce') or 0) for k in ('sftyMngcst','sftyChckMngcst','rtrfundNon','mrfnHealthInsrprm','npnInsrprm','odsnLngtrmrcprInsrprm'))
+        aval = 0.0
+        for k in ('sftyMngcst','sftyChckMngcst','rtrfundNon','mrfnHealthInsrprm','npnInsrprm','odsnLngtrmrcprInsrprm'):
+            v = pd.to_numeric(bi.get(k), errors='coerce')
+            if pd.notna(v) and v > 0: aval += float(v)
         inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
         rng = 3 if any(k in inst for k in ('시','군','구','도','교육청')) else 2
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
@@ -102,7 +105,7 @@ def fetch_openings():
         bno = str(it.get('bidNtceNo',''))
         b_amt, p_prc = pd.to_numeric(it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('plnprc'), errors='coerce')
         if pd.isna(b_amt) or pd.isna(p_prc) or b_amt <= 0 or p_prc <= 0:
-            d0 = next(iter(call_api(f'{URL_S}/{dop}', {'inqryDiv':'1','bidNtceNo':bno}, 1)), {})
+            d0 = next(iter(call_api(f'{URL_S}/{dop}', {'inqryDiv':'2','bidNtceNo':bno}, 1)), {})
             b_amt, p_prc = pd.to_numeric(d0.get('bssamt'), errors='coerce'), pd.to_numeric(d0.get('plnprc'), errors='coerce')
         if pd.notna(b_amt) and pd.notna(p_prc) and b_amt > 0 and p_prc > 0:
             rate = round((float(p_prc)/float(b_amt))*100, 4)
@@ -140,10 +143,15 @@ def main():
     crows = []
     for _, r in df_n.iterrows():
         rec = t_r3 if r['범위'] == 3 else t_r2
-        item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':r['공고명'],'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':r['기초금액'],'하한율':r['하한율'],'URL':r['URL']}
+        b_val = float(r['기초금액']) if pd.notna(r['기초금액']) else 0.0
+        a_val = float(r['A값']) if pd.notna(r['A값']) else 0.0
+        l_val = float(r['하한율']) if pd.notna(r['하한율']) else 88.0
+        item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':r['공고명'],'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':b_val,'하한율':l_val,'URL':r['URL']}
         for i, (rv, _) in enumerate(rec, 1):
+            raw_bid = ((b_val * rv / 100.0 - a_val) * l_val / 100.0) + a_val
+            bid = int(np.ceil(raw_bid)) if (b_val > 0 and pd.notna(raw_bid)) else 0
             item[f'{i}순위사정율'] = rv
-            item[f'{i}순위투찰가'] = int(np.ceil(((r['기초금액']*rv/100.0 - r['A값'])*r['하한율']/100.0) + r['A값'])) if r['기초금액'] > 0 else 0
+            item[f'{i}순위투찰가'] = bid
         crows.append(item)
     df_c = pd.DataFrame(crows)
     with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
