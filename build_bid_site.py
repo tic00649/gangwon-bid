@@ -97,29 +97,42 @@ def fetch_notices():
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
     d2b_base = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
     d2b_ops = ('getFcltyCmpetBidPblancList', 'getFcltyOthbcVltrnNtatPlanList', 'getDmstcCmpetBidPblancList', 'getDmstcOthbcVltrnNtatPlanList')
+    bgn_8 = (NOW - timedelta(days=20)).strftime('%Y%m%d')
+    end_8 = NOW.strftime('%Y%m%d')
     d2b_cnt = 0
     for op in d2b_ops:
         try:
-            q = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 300}
-            r = SES.get(f'{d2b_base}/{op}', params=q, timeout=15)
-            print('D2B status:', op, r.status_code, r.text[:120].replace('\n', ' '), flush=True)
-            if r.status_code != 200: continue
-            root = ET.fromstring(r.text)
-            items = list(root.iter('item'))
-            for item in items:
-                d = {child.tag: (child.text or '').strip() for child in item}
-                bno = d.get('pblancNo') or d.get('bidNtceNo') or d.get('ntatPlanNo') or ''
-                title = d.get('pblancNm') or d.get('bidNtceNm') or d.get('ntatPlanNm') or ''
-                inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '국방부'
-                clse = d.get('biddocPresentnClosDt') or d.get('bidClseDt') or d.get('presentnClosDt') or ''
-                rgn = d.get('cnstrtsiteRgnNm') or d.get('prtcptPsblRgnNm') or ''
-                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
-                if not is_gw(f'{inst} {rgn} {title}'): continue
-                seen.add(bno)
-                b_r = pd.to_numeric(d.get('bssamt') or d.get('bgtAmt') or d.get('presmptPrce'), errors='coerce')
-                amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
-                rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '강원(국방)','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
-                d2b_cnt += 1
+            q1 = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 100, 'inqryDiv': '1', 'inqryBgnDt': bgn_8 + '0000', 'inqryEndDt': end_8 + '2359'}
+            r1 = SES.get(f'{d2b_base}/{op}', params=q1, timeout=15)
+            if r1.status_code != 200: continue
+            root = ET.fromstring(r1.text)
+            tot = int(root.findtext('.//totalCount') or 0)
+            pages = [1]
+            if tot > 100:
+                last_p = (tot + 99) // 100
+                pages = list(range(max(1, last_p - 2), last_p + 1))
+            for pg in pages:
+                if pg == 1:
+                    rt = root
+                else:
+                    q2 = {**q1, 'pageNo': pg}
+                    r2 = SES.get(f'{d2b_base}/{op}', params=q2, timeout=15)
+                    if r2.status_code != 200: continue
+                    rt = ET.fromstring(r2.text)
+                for item in rt.iter('item'):
+                    d = {child.tag: (child.text or '').strip() for child in item}
+                    bno = d.get('bidPblancNo') or d.get('pblancNo') or d.get('ntatPlanNo') or ''
+                    title = d.get('bidPblancNm') or d.get('pblancNm') or d.get('ntatPlanNm') or ''
+                    inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '국방부'
+                    clse = d.get('biddocPresentnClosDt') or d.get('bidClseDt') or d.get('presentnClosDt') or ''
+                    rgn = d.get('cnstrtsiteRgnNm') or d.get('prtcptPsblRgnNm') or d.get('areaNm') or ''
+                    if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
+                    if not is_gw(f'{inst} {rgn} {title}'): continue
+                    seen.add(bno)
+                    b_r = pd.to_numeric(d.get('bssamt') or d.get('bgtAmt') or d.get('presmptPrce'), errors='coerce')
+                    amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
+                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '강원(국방)','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
+                    d2b_cnt += 1
         except Exception as ex:
             print('D2B ERR:', op, type(ex).__name__, flush=True)
     print('D2B matched:', d2b_cnt, flush=True)
