@@ -164,9 +164,7 @@ def fetch_notices():
   )
   for bt, bop, it, r_str in raw[:25]:
     bno = str(it.get("bidNtceNo", ""))
-    binfo = call_api(
-        f"{URL_B}/{bop}", {"inqryDiv": "2", "bidNtceNo": bno}, 1
-    )
+    binfo = call_api(f"{URL_B}/{bop}", {"inqryDiv": "2", "bidNtceNo": bno}, 1)
     bi = next(iter(binfo), {})
     amt = pd.to_numeric(
         bi.get("bssamt") or it.get("bssamt") or it.get("presmptPrce"),
@@ -180,9 +178,7 @@ def fetch_notices():
         float(pd.to_numeric(bi.get(k), errors="coerce") or 0) for k in a_keys
     )
     inst = str(it.get("dminsttNm") or it.get("ntceInsttNm") or "")
-    rng = (
-        3 if any(k in inst for k in ("시", "군", "구", "도", "교육청")) else 2
-    )
+    rng = 3 if any(k in inst for k in ("시", "군", "구", "도", "교육청")) else 2
     rows.append({
         "구분": bt,
         "공고번호": bno,
@@ -198,9 +194,7 @@ def fetch_notices():
     })
   df = pd.DataFrame(rows)
   return (
-      df.sort_values("마감일시").reset_index(drop=True)
-      if not df.empty
-      else df
+      df.sort_values("마감일시").reset_index(drop=True) if not df.empty else df
   )
 
 
@@ -298,6 +292,11 @@ def get_top5(df, rng=None):
   return out
 
 
+def tag(name, text="", attr=""):
+  a = f" {attr}" if attr else ""
+  return f"<{name}{a}>{text}</{name}>"
+
+
 def main():
   if not KEY:
     raise RuntimeError("G2B_SERVICE_KEY missing")
@@ -342,12 +341,12 @@ def main():
         else pd.DataFrame([{"안내": "마감 전 신규 공고 없음"}])
     )
     s1.to_excel(w, sheet_name="오늘의_입찰공고", index=False)
-    s2 = pd.DataFrame(
-        [{"순위": f"{i}순위", "사정율(%)": r, "근거": m} for i, (r, m) in enumerate(t_all, 1)]
-    )
+    s2 = pd.DataFrame([
+        {"순위": f"{i}순위", "사정율(%)": r, "근거": m}
+        for i, (r, m) in enumerate(t_all, 1)
+    ])
     s2.to_excel(w, sheet_name="추천사정율5선", index=False)
     if not df_o.empty:
       df_o.to_excel(w, sheet_name="강원_개찰가이력", index=False)
 
-  trs = "".join([
-      f"<tr><td>{r['구분']}</td><td>{r['공고번호']}</td>"
+  rows_n = []
