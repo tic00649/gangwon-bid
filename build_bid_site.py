@@ -43,7 +43,7 @@ def call_api(url, params, max_pages=3):
     return out
 
 def is_gw(txt):
-    return any(c in txt for c in ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양'))
+    return ('제주' not in txt) and any(c in txt for c in ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양'))
 
 def is_open(dt_str):
     c = re.sub(r'[^0-9]', '', str(dt_str or ''))
@@ -91,7 +91,7 @@ def fetch_notices():
     print('Notices:', len(df), flush=True)
     return df.sort_values('마감일시').reset_index(drop=True) if not df.empty else df
 def fetch_openings():
-    ops = (('공사','getOpengResultListInfoCnstwk','getOpengResultListInfoCnstwkPreparatoryPcDetail'),('용역','getOpengResultListInfoServc','getOpengResultListInfoServcPreparatoryPcDetail'))
+    ops = (('공사','getScsbidListSttusCnstwk','getOpengResultListInfoCnstwk'),('용역','getScsbidListSttusServc','getOpengResultListInfoServc'))
     cands, seen = [], set()
     for s, e in get_ranges(42):
         for bt, lop, dop in ops:
@@ -103,7 +103,7 @@ def fetch_openings():
     rows = []
     for bt, dop, it in cands[:35]:
         bno = str(it.get('bidNtceNo',''))
-        b_amt, p_prc = pd.to_numeric(it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('plnprc'), errors='coerce')
+        b_amt, p_prc = pd.to_numeric(it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('plnprc'), errors='coerce'); s_amt, s_rt = pd.to_numeric(it.get('sucsfbidAmt'), errors='coerce'), pd.to_numeric(it.get('sucsfbidRate'), errors='coerce'); p_prc = p_prc if (pd.notna(p_prc) and p_prc > 0) else (s_amt / (s_rt / 100.0) if (pd.notna(s_amt) and pd.notna(s_rt) and s_rt > 0) else 0)
         if pd.isna(b_amt) or pd.isna(p_prc) or b_amt <= 0 or p_prc <= 0:
             d0 = next(iter(call_api(f'{URL_S}/{dop}', {'inqryDiv':'2','bidNtceNo':bno}, 1)), {})
             b_amt, p_prc = pd.to_numeric(d0.get('bssamt'), errors='coerce'), pd.to_numeric(d0.get('plnprc'), errors='coerce')
