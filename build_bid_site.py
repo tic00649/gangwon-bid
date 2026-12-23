@@ -8,7 +8,7 @@ import pandas as pd
 import requests
 
 KEY = unquote(os.environ.get("G2B_SERVICE_KEY", "")).strip()
-KEYWORDS = ["전기공사", "전기안전관리", "기계설비"]
+KEYWORDS = ("전기공사", "전기안전관리", "기계설비")
 KST = timezone(timedelta(hours=9))
 NOW = datetime.now(KST).replace(tzinfo=None)
 SES = requests.Session()
@@ -42,7 +42,7 @@ def call_api(url, params, max_pages=3):
       d = r.json()
       resp = d.get("response") or d.get("응답") or {}
       hdr = resp.get("header") or resp.get("헤더") or {}
-      if str(hdr.get("resultCode", "")) not in ["", "00"]:
+      if str(hdr.get("resultCode", "")) not in ("", "00"):
         break
       body = resp.get("body") or {}
       items = body.get("items") or body.get("항목") or []
@@ -292,9 +292,10 @@ def get_top5(df, rng=None):
   return out
 
 
-def tag(name, text="", attr=""):
+def el(name, text="", attr=""):
+  lt, gt = chr(60), chr(62)
   a = f" {attr}" if attr else ""
-  return f"<{name}{a}>{text}</{name}>"
+  return f"{lt}{name}{a}{gt}{text}{lt}/{name}{gt}"
 
 
 def main():
@@ -348,5 +349,3 @@ def main():
     s2.to_excel(w, sheet_name="추천사정율5선", index=False)
     if not df_o.empty:
       df_o.to_excel(w, sheet_name="강원_개찰가이력", index=False)
-
-  rows_n = []
