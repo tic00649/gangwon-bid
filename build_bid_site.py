@@ -44,8 +44,15 @@ def call_api(url, params, max_pages=3):
     return out
 
 def is_gw(txt):
-    gw_keys = ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양','부대','육군','공군','해군','국방','국군','사단','군단','여단','연대','대대','시설단','사령부','군지사','전비','함대'); return ('제주' not in txt) and ('경남' not in txt) and ('경상남도' not in txt) and any(c in txt for c in gw_keys)
-
+    if any(bad in txt for bad in ('제주', '경남', '경상남도', '경기도', '서울특별시', '인천광역시', '충청', '전라', '경북', '경상북도')):
+        return False
+    gw_cities = ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양')
+    mil_keys = ('육군','공군','해군','국방','국군','국방시설본부','재정관리단','사단','군단','여단','연대','대대','시설단','사령부','군지사','전비','함대')
+    if any(c in txt for c in gw_cities):
+        return True
+    if any(m in txt for m in mil_keys) or re.search(r'제\d+부대', txt):
+        return True
+    return False
 def is_open(dt_str):
     c = re.sub(r'[^0-9]', '', str(dt_str or ''))
     try:
@@ -97,7 +104,7 @@ def fetch_notices():
     d2b_cnt = 0
     for op in d2b_ops:
         try:
-            q = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 200, 'inqryDiv': '1', 'inqryBgnDt': bgn_12, 'inqryEndDt': end_12, 'pblancBeginDe': bgn_8, 'pblancEndDe': end_8}
+            q = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 500, 'inqryDiv': '1', 'inqryBgnDt': bgn_12, 'inqryEndDt': end_12, 'pblancBeginDe': bgn_8, 'pblancEndDe': end_8}
             r = SES.get(f'{d2b_base}/{op}', params=q, timeout=15)
             if r.status_code != 200:
                 print('D2B HTTP:', op, r.status_code, flush=True); continue
