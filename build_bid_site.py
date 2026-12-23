@@ -91,29 +91,41 @@ def fetch_notices():
     print('Notices:', len(df), flush=True)
     return df.sort_values('마감일시').reset_index(drop=True) if not df.empty else df
 def fetch_openings():
-    ops = (('공사','getScsbidListSttusCnstwk','getOpengResultListInfoCnstwk'),('용역','getScsbidListSttusServc','getOpengResultListInfoServc'))
+    b_map = {}
+    b_ops = (('공사','getBidPblancListInfoCnstwk02','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getBidPblancListInfoServc02','getBidPblancListInfoServcBsisAmount02'))
+    for s, e in get_ranges(60):
+        for _, lop, _ in b_ops:
+            for it in call_api(f'{URL_B}/{lop}', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
+                bno = str(it.get('bidNtceNo',''))
+                amt = pd.to_numeric(it.get('bssamt') or it.get('presmptPrce'), errors='coerce')
+                if bno and pd.notna(amt) and amt > 0: b_map[bno] = float(amt)
+    ops = (('공사','getOpengResultListInfoCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getOpengResultListInfoServc','getBidPblancListInfoServcBsisAmount02'))
     cands, seen = [], set()
-    for s, e in get_ranges(42):
-        for bt, lop, dop in ops:
-            for it in call_api(f'{URL_S}/{lop}', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 2):
+    for s, e in get_ranges(60):
+        for bt, lop, bop in ops:
+            for it in call_api(f'{URL_S}/{lop}', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo','')), str(it.get('bidNtceNm','')), str(it.get('dminsttNm',''))
                 if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_gw(f'{inst} {title}'): continue
-                seen.add(bno); cands.append((bt, dop, it))
+                seen.add(bno); cands.append((bt, bop, it))
     cands.sort(key=lambda x: str(x[2].get('opengDt','')), reverse=True)
     rows = []
-    for bt, dop, it in cands[:35]:
+    for bt, bop, it in cands[:40]:
         bno = str(it.get('bidNtceNo',''))
-        b_amt, p_prc = pd.to_numeric(it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('plnprc'), errors='coerce'); s_amt, s_rt = pd.to_numeric(it.get('sucsfbidAmt'), errors='coerce'), pd.to_numeric(it.get('sucsfbidRate'), errors='coerce'); p_prc = p_prc if (pd.notna(p_prc) and p_prc > 0) else (s_amt / (s_rt / 100.0) if (pd.notna(s_amt) and pd.notna(s_rt) and s_rt > 0) else 0)
-        if pd.isna(b_amt) or pd.isna(p_prc) or b_amt <= 0 or p_prc <= 0:
-            d0 = next(iter(call_api(f'{URL_S}/{dop}', {'inqryDiv':'2','bidNtceNo':bno}, 1)), {})
-            b_amt, p_prc = pd.to_numeric(d0.get('bssamt'), errors='coerce'), pd.to_numeric(d0.get('plnprc'), errors='coerce')
-        if pd.notna(b_amt) and pd.notna(p_prc) and b_amt > 0 and p_prc > 0:
-            rate = round((float(p_prc)/float(b_amt))*100, 4)
+        p_prc = pd.to_numeric(it.get('plnprc'), errors='coerce')
+        if pd.isna(p_prc) or p_prc <= 0:
+            s_amt, s_rt = pd.to_numeric(it.get('sucsfbidAmt'), errors='coerce'), pd.to_numeric(it.get('sucsfbidRate'), errors='coerce')
+            if pd.notna(s_amt) and pd.notna(s_rt) and s_rt > 0: p_prc = s_amt / (s_rt / 100.0)
+        b_amt = b_map.get(bno, 0.0)
+        if b_amt <= 0:
+            bi = next(iter(call_api(f'{URL_B}/{bop}', {'inqryDiv':'2','bidNtceNo':bno}, 1)), {})
+            v = pd.to_numeric(bi.get('bssamt'), errors='coerce')
+            if pd.notna(v) and v > 0: b_amt = float(v)
+        if b_amt > 0 and pd.notna(p_prc) and p_prc > 0:
+            rate = round((float(p_prc)/b_amt)*100, 4)
             if 97.0 <= rate <= 103.0:
-                rows.append({'개찰일시':str(it.get('opengDt','')),'구분':bt,'공고명':str(it.get('bidNtceNm','')),'수요기관':str(it.get('dminsttNm','')),'기초금액':float(b_amt),'개찰예정가격':float(p_prc),'사정율':rate})
+                rows.append({'개찰일시':str(it.get('opengDt','')),'구분':bt,'공고명':str(it.get('bidNtceNm','')),'수요기관':str(it.get('dminsttNm','')),'기초금액':b_amt,'개찰예정가격':float(p_prc),'사정율':rate})
     print('Openings:', len(rows), flush=True)
     return pd.DataFrame(rows)
-
 def get_top5(df, rng=None):
     if df.empty: return [(100.22,'표준 중심'),(100.12,'약강세'),(100.32,'상단 공략'),(99.88,'하단 방어'),(100.05,'평균 지지')]
     sub = df.copy()
