@@ -1,3 +1,4 @@
+import xml.etree.ElementTree as ET
 import os, re, time, requests, numpy as np, pandas as pd
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
@@ -87,20 +88,31 @@ def fetch_notices():
         inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
         rng = 3 if any(k in inst for k in ('시','군','구','도','교육청')) else 2
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
-    d2b_url = 'https://' + 'apis.data.go.kr/1290000/D2bBidPblancInfoService/getD2bBidPblancListInfo'
-    for s, e in get_ranges(14):
-        for it in call_api(d2b_url, {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
-            bno = str(it.get('bidNtceNo') or it.get('pblancNo') or '')
-            title = str(it.get('bidNtceNm') or it.get('pblancNm') or '')
-            inst = str(it.get('dminsttNm') or it.get('orinstNm') or '국방부')
-            clse = str(it.get('bidClseDt') or it.get('biddocPresentnClosDt') or '')
-            if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
-            if not is_gw(f'{inst} {title}'): continue
-            seen.add(bno)
-            b_r = pd.to_numeric(it.get('bssamt'), errors='coerce')
-            p_r = pd.to_numeric(it.get('presmptPrce') or it.get('bgtAmt'), errors='coerce')
-            amt = b_r if (pd.notna(b_r) and b_r > 0) else (round(float(p_r) * 1.1) if (pd.notna(p_r) and p_r > 0) else 0.0)
-            rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':'강원(군부대)','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
+    d2b_base = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
+    d2b_ops = ('getFcltyCmpetBidPblancList', 'getFcltyOthbcVltrnNtatPlanList', 'getDmstcCmpetBidPblancList', 'getDmstcOthbcVltrnNtatPlanList')
+    bgn_d = (NOW - timedelta(days=14)).strftime('%Y%m%d')
+    end_d = NOW.strftime('%Y%m%d')
+    for op in d2b_ops:
+        try:
+            q = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 200, 'inqryBgnDt': bgn_d, 'inqryEndDt': end_d, 'pblancDeBegin': bgn_d, 'pblancDeEnd': end_d}
+            r = SES.get(f'{d2b_base}/{op}', params=q, timeout=12)
+            if r.status_code != 200: continue
+            root = ET.fromstring(r.text)
+            for item in root.iter('item'):
+                d = {child.tag: (child.text or '').strip() for child in item}
+                bno = d.get('pblancNo') or d.get('bidNtceNo') or d.get('ntatPlanNo') or ''
+                title = d.get('pblancNm') or d.get('bidNtceNm') or d.get('ntatPlanNm') or ''
+                inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '방위사업청(국방)'
+                clse = d.get('biddocPresentnClosDt') or d.get('bidClseDt') or d.get('presentnClosDt') or ''
+                rgn = d.get('cnstrtsiteRgnNm') or d.get('prtcptPsblRgnNm') or ''
+                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
+                if not is_gw(f'{inst} {rgn} {title}'): continue
+                seen.add(bno)
+                b_r = pd.to_numeric(d.get('bssamt') or d.get('bgtAmt') or d.get('presmptPrce'), errors='coerce')
+                amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
+                rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '강원(국방)','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
+        except Exception:
+            pass
     df = pd.DataFrame(rows)
     print('Notices:', len(df), flush=True)
     return df.assign(yw=df.apply(lambda x: 0 if '영월' in str(x['수요기관'])+str(x['지역'])+str(x['공고명']) else 1, axis=1)).sort_values(['yw','마감일시']).drop(columns=['yw']).reset_index(drop=True) if not df.empty else df
