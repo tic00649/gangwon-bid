@@ -105,28 +105,22 @@ def fetch_notices():
             if r1.status_code != 200: continue
             root = ET.fromstring(r1.text)
             tot = int(root.findtext('.//totalCount') or 0)
-            first_item = root.find('.//item')
-            sample = {c.tag: (c.text or '')[:20] for c in list(first_item)[:6]} if first_item is not None else {}
-            print('D2B info:', op, 'tot=', tot, 'sample=', sample, flush=True)
-            pages = [1]
-            if tot > 100:
-                last_p = (tot + 99) // 100
-                pages = [1, last_p - 1, last_p]
-            for pg in sorted(set(p for p in pages if p >= 1)):
+            last_p = max(1, (tot + 99) // 100)
+            for pg in range(1, last_p + 1):
                 rt = root if pg == 1 else ET.fromstring(SES.get(f'{d2b_base}/{op}', params={**q1, 'pageNo': pg}, timeout=15).text)
                 for item in rt.iter('item'):
                     d = {child.tag: (child.text or '').strip() for child in item}
-                    bno = d.get('bidPblancNo') or d.get('pblancNo') or d.get('ntatPlanNo') or d.get('bidNtceNo') or ''
-                    title = d.get('bidPblancNm') or d.get('pblancNm') or d.get('ntatPlanNm') or d.get('bidNtceNm') or ''
-                    inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or d.get('grntInsttNm') or '국방부'
-                    clse = d.get('biddocPresentnClosDt') or d.get('bidClseDt') or d.get('presentnClosDt') or d.get('closDt') or ''
-                    rgn = d.get('cnstrtsiteRgnNm') or d.get('prtcptPsblRgnNm') or d.get('areaNm') or ''
+                    bno = d.get('cntrwkNo') or d.get('dcsNo') or d.get('pblancNo') or d.get('bidPblancNo') or ''
+                    title = d.get('cntrwkNm') or d.get('bidNm') or d.get('pblancNm') or d.get('bidPblancNm') or ''
+                    inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '방위사업청(국방)'
+                    clse = d.get('biddocPresentnClosDt') or d.get('bidPartcptRegistClosDt') or d.get('presentnClosDt') or ''
+                    rgn = d.get('cnstrtsiteRgnNm') or d.get('areaNm') or ''
                     if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
-                    if not is_gw(f'{inst} {rgn} {title}'): continue
+                    if any(bad in f'{inst} {rgn} {title}' for bad in ('제주', '경남', '경상남도', '경기도', '서울', '인천', '충청', '충남', '충북', '전라', '전남', '전북', '경북', '경상북도', '부산', '대구', '광주', '대전', '울산', '세종')): continue
                     seen.add(bno)
-                    b_r = pd.to_numeric(d.get('bssamt') or d.get('bgtAmt') or d.get('presmptPrce'), errors='coerce')
+                    b_r = pd.to_numeric(d.get('baseAmnt') or d.get('bsicExpt') or d.get('budgetAmount'), errors='coerce')
                     amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
-                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '강원(국방)','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
+                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '국방전자조달','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
                     d2b_cnt += 1
         except Exception as ex:
             print('D2B ERR:', op, type(ex).__name__, flush=True)
