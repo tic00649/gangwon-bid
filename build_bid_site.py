@@ -43,7 +43,7 @@ def call_api(url, params, max_pages=3):
     return out
 
 def is_gw(txt):
-    return ('제주' not in txt) and any(c in txt for c in ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양'))
+    gw_keys = ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양','36사단','11사단','12사단','21사단','15사단','27사단','7사단','2사단','3사단','6사단','2군단','3군단','8군단','1군지사','18전비','8전비','1함대'); return ('제주' not in txt) and any(c in txt for c in gw_keys)
 
 def is_open(dt_str):
     c = re.sub(r'[^0-9]', '', str(dt_str or ''))
@@ -75,7 +75,7 @@ def fetch_notices():
     for bt, bop, it, r_str in raw[:25]:
         bno = str(it.get('bidNtceNo',''))
         bi = next(iter(call_api(f'{URL_B}/{bop}', {'inqryDiv':'2','bidNtceNo':bno}, 1)), {})
-        amt = pd.to_numeric(bi.get('bssamt') or it.get('bssamt') or it.get('presmptPrce'), errors='coerce')
+        b_raw = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'); p_raw = pd.to_numeric(it.get('presmptPrce'), errors='coerce'); amt = b_raw if (pd.notna(b_raw) and b_raw > 0) else (round(float(p_raw) * 1.1) if (pd.notna(p_raw) and p_raw > 0) else 0.0)
         lrate = pd.to_numeric(it.get('sucsfbidLwltRate'), errors='coerce')
         if pd.isna(lrate) or lrate <= 0:
             m = re.search(r'(\d{2}(?:\.\d+)?)', str(it.get('sucsfbidMthdNm','')))
@@ -87,6 +87,20 @@ def fetch_notices():
         inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
         rng = 3 if any(k in inst for k in ('시','군','구','도','교육청')) else 2
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
+    d2b_url = 'https://' + 'apis.data.go.kr/1290000/D2bBidPblancInfoService/getD2bBidPblancListInfo'
+    for s, e in get_ranges(14):
+        for it in call_api(d2b_url, {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
+            bno = str(it.get('bidNtceNo') or it.get('pblancNo') or '')
+            title = str(it.get('bidNtceNm') or it.get('pblancNm') or '')
+            inst = str(it.get('dminsttNm') or it.get('orinstNm') or '국방부')
+            clse = str(it.get('bidClseDt') or it.get('biddocPresentnClosDt') or '')
+            if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
+            if not is_gw(f'{inst} {title}'): continue
+            seen.add(bno)
+            b_r = pd.to_numeric(it.get('bssamt'), errors='coerce')
+            p_r = pd.to_numeric(it.get('presmptPrce') or it.get('bgtAmt'), errors='coerce')
+            amt = b_r if (pd.notna(b_r) and b_r > 0) else (round(float(p_r) * 1.1) if (pd.notna(p_r) and p_r > 0) else 0.0)
+            rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':'강원(군부대)','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://d2b.go.kr'})
     df = pd.DataFrame(rows)
     print('Notices:', len(df), flush=True)
     return df.assign(yw=df.apply(lambda x: 0 if '영월' in str(x['수요기관'])+str(x['지역'])+str(x['공고명']) else 1, axis=1)).sort_values(['yw','마감일시']).drop(columns=['yw']).reset_index(drop=True) if not df.empty else df
@@ -96,7 +110,7 @@ def fetch_openings():
         for lop in ('getBidPblancListInfoCnstwk02', 'getBidPblancListInfoServc02'):
             for it in call_api(f'{URL_B}/{lop}', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
                 bno = str(it.get('bidNtceNo',''))
-                amt = pd.to_numeric(it.get('bssamt') or it.get('presmptPrce'), errors='coerce')
+                b_r = pd.to_numeric(it.get('bssamt'), errors='coerce'); p_r = pd.to_numeric(it.get('presmptPrce'), errors='coerce'); amt = b_r if (pd.notna(b_r) and b_r > 0) else (round(float(p_r) * 1.1) if (pd.notna(p_r) and p_r > 0) else 0.0)
                 if bno and pd.notna(amt) and amt > 0: b_map[bno] = float(amt)
     ops = (('공사','getScsbidListSttusCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getScsbidListSttusServc','getBidPblancListInfoServcBsisAmount02'))
     cands, seen = [], set()
