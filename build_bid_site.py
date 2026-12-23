@@ -97,23 +97,15 @@ def fetch_notices():
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
     d2b_base = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
     d2b_ops = ('getFcltyCmpetBidPblancList', 'getFcltyOthbcVltrnNtatPlanList', 'getDmstcCmpetBidPblancList', 'getDmstcOthbcVltrnNtatPlanList')
-    bgn_12 = (NOW - timedelta(days=14)).strftime('%Y%m%d0000')
-    end_12 = NOW.strftime('%Y%m%d2359')
-    bgn_8 = (NOW - timedelta(days=14)).strftime('%Y%m%d')
-    end_8 = NOW.strftime('%Y%m%d')
     d2b_cnt = 0
     for op in d2b_ops:
         try:
-            q = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 500, 'inqryDiv': '1', 'inqryBgnDt': bgn_12, 'inqryEndDt': end_12, 'pblancBeginDe': bgn_8, 'pblancEndDe': end_8}
+            q = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 300}
             r = SES.get(f'{d2b_base}/{op}', params=q, timeout=15)
-            if r.status_code != 200:
-                print('D2B HTTP:', op, r.status_code, flush=True); continue
+            print('D2B status:', op, r.status_code, r.text[:120].replace('\n', ' '), flush=True)
+            if r.status_code != 200: continue
             root = ET.fromstring(r.text)
-            rc = root.findtext('.//resultCode') or ''
-            if rc and rc != '00':
-                print('D2B API:', op, rc, root.findtext('.//resultMsg'), flush=True); continue
             items = list(root.iter('item'))
-            print('D2B fetched:', op, len(items), flush=True)
             for item in items:
                 d = {child.tag: (child.text or '').strip() for child in item}
                 bno = d.get('pblancNo') or d.get('bidNtceNo') or d.get('ntatPlanNo') or ''
