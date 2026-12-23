@@ -9,18 +9,14 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 import requests
 
-# ==============================================================================
-# [검색 조건 설정] 강원특별자치도 + 전기공사·전기안전관리·기계설비
-# ==============================================================================
 BID_SERVICE_KEY = os.environ.get("G2B_SERVICE_KEY", "").strip()
 SCS_SERVICE_KEY = os.environ.get("G2B_SERVICE_KEY", "").strip()
 
 TARGET_REGION = "강원"
 KEYWORDS = ["전기공사", "전기안전관리", "기계설비"]
 NEW_BID_DAYS = 14
-OPENING_LOOKBACK_DAYS = 42  # 해외 서버 빠른 실행을 위해 42일(6주) 최적화
+OPENING_LOOKBACK_DAYS = 42
 KST = timezone(timedelta(hours=9))
-# ==============================================================================
 
 
 def format_worksheet(ws):
@@ -308,3 +304,11 @@ class GitHubBidDashboard:
         )
 
       notices.append({
+          "업무구분": biz_type,
+          "공고번호": bno,
+          "입찰공고명": str(item.get("bidNtceNm", "")),
+          "수요기관": inst,
+          "참가가능지역": rgn_str,
+          "예가범위": est_range,
+          "기초금액": float(base_amt) if pd.notna(base_amt) else 0.0,
+          "추정가격": float(presmpt) if pd.notna(presmpt) else 0.0,
