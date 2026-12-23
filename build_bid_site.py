@@ -8,16 +8,16 @@ import pandas as pd
 import requests
 
 KEY = unquote(os.environ.get("G2B_SERVICE_KEY", "")).strip()
-REGION = "강원"
 KEYWORDS = ["전기공사", "전기안전관리", "기계설비"]
 KST = timezone(timedelta(hours=9))
 NOW = datetime.now(KST).replace(tzinfo=None)
-SESSION = requests.Session()
+SES = requests.Session()
+URL_B = "https://data.go.kr"
+URL_S = "https://data.go.kr"
 
 
 def get_ranges(days):
-  res = []
-  cur = NOW - timedelta(days=days)
+  res, cur = [], NOW - timedelta(days=days)
   while cur < NOW:
     nxt = min(cur + timedelta(days=6), NOW)
     res.append((cur.strftime("%Y%m%d0000"), nxt.strftime("%Y%m%d2359")))
@@ -36,7 +36,7 @@ def call_api(url, params, max_pages=3):
         **params,
     }
     try:
-      r = SESSION.get(url, params=q, timeout=8)
+      r = SES.get(url, params=q, timeout=10)
       if r.status_code != 200:
         break
       d = r.json()
@@ -61,8 +61,8 @@ def call_api(url, params, max_pages=3):
   return out
 
 
-def is_gangwon(txt):
-  cities = [
+def is_gw(txt):
+  cities = (
       "강원",
       "춘천",
       "원주",
@@ -82,11 +82,11 @@ def is_gangwon(txt):
       "인제",
       "고성",
       "양양",
-  ]
+  )
   return any(c in txt for c in cities)
 
 
-def is_open_deadline(dt_str):
+def is_open(dt_str):
   c = re.sub(r"[^0-9]", "", str(dt_str or ""))
   try:
     if len(c) >= 12:
@@ -101,12 +101,10 @@ def is_open_deadline(dt_str):
 
 
 def fetch_notices():
-  base = "https://data.go.kr"
-  ranges = get_ranges(14)
   rgn_map = {}
-  for s, e in ranges:
+  for s, e in get_ranges(14):
     for r in call_api(
-        f"{base}/getBidPblancListInfoPrtcptPsblRgn02",
+        f"{URL_B}/getBidPblancListInfoPrtcptPsblRgn02",
         {"inqryDiv": "1", "inqryBgnDt": s, "inqryEndDt": e},
         3,
     ):
@@ -115,7 +113,7 @@ def fetch_notices():
       if bno and rnm:
         rgn_map.setdefault(bno, set()).add(rnm)
 
-  ops = [
+  ops = (
       (
           "공사",
           "getBidPblancListInfoCnstwk02",
@@ -131,13 +129,12 @@ def fetch_notices():
           "getBidPblancListInfoThng02",
           "getBidPblancListInfoThngBsisAmount02",
       ),
-  ]
-  raw = []
-  seen = set()
-  for btype, lop, bop in ops:
-    for s, e in ranges:
+  )
+  raw, seen = [], set()
+  for bt, lop, bop in ops:
+    for s, e in get_ranges(14):
       for it in call_api(
-          f"{base}/{lop}",
+          f"{URL_B}/{lop}",
           {"inqryDiv": "1", "inqryBgnDt": s, "inqryEndDt": e},
           3,
       ):
@@ -146,23 +143,31 @@ def fetch_notices():
         inst = str(it.get("dminsttNm") or it.get("ntceInsttNm") or "")
         if not bno or bno in seen or not any(k in title for k in KEYWORDS):
           continue
-        if not is_open_deadline(it.get("bidClseDt")):
+        if not is_open(it.get("bidClseDt")):
           continue
         r_str = ", ".join(sorted(rgn_map.get(bno, set()))) or str(
             it.get("cnstrtsiteRgnNm", "")
         )
-        if not is_gangwon(f"{inst} {r_str} {title}"):
+        if not is_gw(f"{inst} {r_str} {title}"):
           continue
         seen.add(bno)
-        raw.append((btype, bop, it, r_str or "공고문참조"))
+        raw.append((bt, bop, it, r_str or "공고문참조"))
 
   rows = []
-  for btype, bop, it, r_str in raw[:25]:
+  a_keys = (
+      "sftyMngcst",
+      "sftyChckMngcst",
+      "rtrfundNon",
+      "mrfnHealthInsrprm",
+      "npnInsrprm",
+      "odsnLngtrmrcprInsrprm",
+  )
+  for bt, bop, it, r_str in raw[:25]:
     bno = str(it.get("bidNtceNo", ""))
     binfo = call_api(
-        f"{base}/{bop}", {"inqryDiv": "2", "bidNtceNo": bno}, 1
+        f"{URL_B}/{bop}", {"inqryDiv": "2", "bidNtceNo": bno}, 1
     )
-    bi = binfo[0] if binfo else {}
+    bi = next(iter(binfo), {})
     amt = pd.to_numeric(
         bi.get("bssamt") or it.get("bssamt") or it.get("presmptPrce"),
         errors="coerce",
@@ -172,45 +177,35 @@ def fetch_notices():
       m = re.search(r"(\d{2}(?:\.\d+)?)", str(it.get("sucsfbidMthdNm", "")))
       lrate = float(m.group(1)) if m else 88.0
     aval = sum(
-        float(pd.to_numeric(bi.get(k), errors="coerce") or 0)
-        for k in [
-            "sftyMngcst",
-            "sftyChckMngcst",
-            "rtrfundNon",
-            "mrfnHealthInsrprm",
-            "npnInsrprm",
-            "odsnLngtrmrcprInsrprm",
-        ]
+        float(pd.to_numeric(bi.get(k), errors="coerce") or 0) for k in a_keys
     )
     inst = str(it.get("dminsttNm") or it.get("ntceInsttNm") or "")
     rng = (
-        3 if any(k in inst for k in ["시", "군", "구", "도", "교육청"]) else 2
+        3 if any(k in inst for k in ("시", "군", "구", "도", "교육청")) else 2
     )
     rows.append({
-        "업무구분": btype,
+        "구분": bt,
         "공고번호": bno,
-        "입찰공고명": str(it.get("bidNtceNm", "")),
+        "공고명": str(it.get("bidNtceNm", "")),
         "수요기관": inst,
-        "참가가능지역": r_str,
-        "예가범위": rng,
+        "지역": r_str,
+        "범위": rng,
         "기초금액": float(amt) if pd.notna(amt) else 0.0,
-        "낙찰하한율": float(lrate),
+        "하한율": float(lrate),
         "A값": aval,
-        "입찰마감일시": str(it.get("bidClseDt", "")),
-        "상세URL": str(it.get("bidNtceDtlUrl") or "https://g2b.go.kr"),
+        "마감일시": str(it.get("bidClseDt", "")),
+        "URL": str(it.get("bidNtceDtlUrl") or "https://g2b.go.kr"),
     })
   df = pd.DataFrame(rows)
   return (
-      df.sort_values("입찰마감일시").reset_index(drop=True)
+      df.sort_values("마감일시").reset_index(drop=True)
       if not df.empty
       else df
   )
 
 
 def fetch_openings():
-  base = "https://data.go.kr"
-  ranges = get_ranges(42)
-  ops = [
+  ops = (
       (
           "공사",
           "getOpengResultListInfoCnstwk",
@@ -221,13 +216,12 @@ def fetch_openings():
           "getOpengResultListInfoServc",
           "getOpengResultListInfoServcPreparatoryPcDetail",
       ),
-  ]
-  cands = []
-  seen = set()
-  for s, e in ranges:
-    for btype, lop, dop in ops:
+  )
+  cands, seen = [], set()
+  for s, e in get_ranges(42):
+    for bt, lop, dop in ops:
       for it in call_api(
-          f"{base}/{lop}",
+          f"{URL_S}/{lop}",
           {"inqryDiv": "1", "inqryBgnDt": s, "inqryEndDt": e},
           2,
       ):
@@ -236,29 +230,29 @@ def fetch_openings():
         inst = str(it.get("dminsttNm", ""))
         if not bno or bno in seen or not any(k in title for k in KEYWORDS):
           continue
-        if not is_gangwon(f"{inst} {title}"):
+        if not is_gw(f"{inst} {title}"):
           continue
         seen.add(bno)
-        cands.append((btype, dop, it))
+        cands.append((bt, dop, it))
 
   cands.sort(key=lambda x: str(x[2].get("opengDt", "")), reverse=True)
   rows = []
-  for btype, dop, it in cands[:35]:
+  for bt, dop, it in cands[:35]:
     bno = str(it.get("bidNtceNo", ""))
     b_amt = pd.to_numeric(it.get("bssamt"), errors="coerce")
     p_prc = pd.to_numeric(it.get("plnprc"), errors="coerce")
     if pd.isna(b_amt) or pd.isna(p_prc) or b_amt <= 0 or p_prc <= 0:
-      det = call_api(f"{base}/{dop}", {"inqryDiv": "1", "bidNtceNo": bno}, 1)
-      if det:
-        b_amt = pd.to_numeric(det[0].get("bssamt"), errors="coerce")
-        p_prc = pd.to_numeric(det[0].get("plnprc"), errors="coerce")
+      det = call_api(f"{URL_S}/{dop}", {"inqryDiv": "1", "bidNtceNo": bno}, 1)
+      d0 = next(iter(det), {})
+      b_amt = pd.to_numeric(d0.get("bssamt"), errors="coerce")
+      p_prc = pd.to_numeric(d0.get("plnprc"), errors="coerce")
     if pd.notna(b_amt) and pd.notna(p_prc) and b_amt > 0 and p_prc > 0:
       rate = round((float(p_prc) / float(b_amt)) * 100, 4)
       if 97.0 <= rate <= 103.0:
         rows.append({
             "개찰일시": str(it.get("opengDt", "")),
-            "업무구분": btype,
-            "입찰공고명": str(it.get("bidNtceNm", "")),
+            "구분": bt,
+            "공고명": str(it.get("bidNtceNm", "")),
             "수요기관": str(it.get("dminsttNm", "")),
             "기초금액": float(b_amt),
             "개찰예정가격": float(p_prc),
@@ -267,7 +261,7 @@ def fetch_openings():
   return pd.DataFrame(rows)
 
 
-def top5_rates(df, rng=None):
+def get_top5(df, rng=None):
   if df.empty:
     return [
         (100.22, "표준 중심"),
@@ -277,10 +271,8 @@ def top5_rates(df, rng=None):
         (100.05, "평균 지지"),
     ]
   sub = df.copy()
-  if rng in:
-    f = sub[
-        (sub["사정율"] >= 100.0 - rng) & (sub["사정율"] <= 100.0 + rng)
-    ]
+  if rng is not None:
+    f = sub[(sub["사정율"] >= 100.0 - rng) & (sub["사정율"] <= 100.0 + rng)]
     if len(f) >= 5:
       sub = f
   bins = np.arange(97.0, 103.2, 0.2)
@@ -294,9 +286,7 @@ def top5_rates(df, rng=None):
       )
       for b in vc[vc > 0].head(3).index
   ]
-  cands.append(
-      (round(float(sub.head(10)["사정율"].median()), 4), "최근10건 추세")
-  )
+  cands.append((round(float(sub.head(10)["사정율"].median()), 4), "최근10건 추세"))
   cands.append((round(float(sub["사정율"].mean()), 4), "전체 평균"))
   out, used = [], set()
   for r, m in cands:
@@ -313,29 +303,27 @@ def main():
     raise RuntimeError("G2B_SERVICE_KEY missing")
   df_n = fetch_notices()
   df_o = fetch_openings()
-  t_all = top5_rates(df_o)
-  t_r2 = top5_rates(df_o, 2)
-  t_r3 = top5_rates(df_o, 3)
+  t_all, t_r2, t_r3 = get_top5(df_o), get_top5(df_o, 2), get_top5(df_o, 3)
 
-  calc_rows = []
+  crows = []
   for _, r in df_n.iterrows():
-    rec = t_r3 if r["예가범위"] == 3 else t_r2
+    rec = t_r3 if r["범위"] == 3 else t_r2
     item = {
-        "구분": r["업무구분"],
+        "구분": r["구분"],
         "공고번호": r["공고번호"],
-        "공고명": r["입찰공고명"],
+        "공고명": r["공고명"],
         "수요기관": r["수요기관"],
-        "지역": r["참가가능지역"],
-        "마감일시": r["입찰마감일시"],
+        "지역": r["지역"],
+        "마감일시": r["마감일시"],
         "기초금액": r["기초금액"],
-        "하한율": r["낙찰하한율"],
-        "URL": r["상세URL"],
+        "하한율": r["하한율"],
+        "URL": r["URL"],
     }
     for i, (rv, _) in enumerate(rec, 1):
       bid = (
           int(
               np.ceil(
-                  ((r["기초금액"] * rv / 100.0 - r["A값"]) * r["낙찰하한율"] / 100.0)
+                  ((r["기초금액"] * rv / 100.0 - r["A값"]) * r["하한율"] / 100.0)
                   + r["A값"]
               )
           )
@@ -344,14 +332,22 @@ def main():
       )
       item[f"{i}순위사정율"] = rv
       item[f"{i}순위투찰가"] = bid
-    calc_rows.append(item)
-  df_c = pd.DataFrame(calc_rows)
+    crows.append(item)
+  df_c = pd.DataFrame(crows)
 
   with pd.ExcelWriter("latest_bid_report.xlsx", engine="openpyxl") as w:
-    (
+    s1 = (
         df_c.drop(columns=["URL"], errors="ignore")
         if not df_c.empty
         else pd.DataFrame([{"안내": "마감 전 신규 공고 없음"}])
-    ).to_excel(w, sheet_name="오늘의_입찰공고", index=False)
-    pd.DataFrame(
-        [{"순위": f"{i}순위", "사정율(%)": r, "근거": m} for i, (r, m) in enumerate(t_all, 1)
+    )
+    s1.to_excel(w, sheet_name="오늘의_입찰공고", index=False)
+    s2 = pd.DataFrame(
+        [{"순위": f"{i}순위", "사정율(%)": r, "근거": m} for i, (r, m) in enumerate(t_all, 1)]
+    )
+    s2.to_excel(w, sheet_name="추천사정율5선", index=False)
+    if not df_o.empty:
+      df_o.to_excel(w, sheet_name="강원_개찰가이력", index=False)
+
+  trs = "".join([
+      f"<tr><td>{r['구분']}</td><td>{r['공고번호']}</td>"
