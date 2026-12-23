@@ -1,6 +1,94 @@
-﻿
+import os, re, time, requests, numpy as np, pandas as pd
+from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
+
+KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
+KEYWORDS = ('전기공사', '전기안전관리', '기계설비')
+NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
+SES = requests.Session()
+URL_B = 'https://apis.data.go.kr/1230000/ad/BidPublicInfoService02'
+URL_S = 'https://apis.data.go.kr/1230000/as/ScsbidInfoService'
+
+def get_ranges(days):
+    res, cur = [], NOW - timedelta(days=days)
+    while cur < NOW:
+        nxt = min(cur + timedelta(days=6), NOW)
+        res.append((cur.strftime('%Y%m%d0000'), nxt.strftime('%Y%m%d2359')))
+        cur = nxt + timedelta(minutes=1)
+    return res
+
+def call_api(url, params, max_pages=3):
+    out, op = [], url.split('/')[-1]
+    for p in range(1, max_pages + 1):
+        q = {'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}
+        try:
+            r = SES.get(url, params=q, timeout=10)
+            if r.status_code != 200:
+                print('HTTP:', op, r.status_code, flush=True); break
+            d = r.json()
+            resp = d.get('response') or d.get('응답') or {}
+            hdr = resp.get('header') or resp.get('헤더') or {}
+            if str(hdr.get('resultCode', '')) not in ('', '00'):
+                print('API:', op, hdr.get('resultMsg'), flush=True); break
+            body = resp.get('body') or {}
+            items = body.get('items') or body.get('항목') or []
+            if isinstance(items, dict): items = items.get('item') or items.get('항목') or []
+            if isinstance(items, dict): items = [items]
+            if not items: break
+            out.extend(items)
+            if len(out) >= int(body.get('totalCount', len(items))): break
+            time.sleep(0.1)
+        except Exception as ex:
+            print('ERR:', op, type(ex).__name__, flush=True); break
+    return out
+
+def is_gw(txt):
+    return any(c in txt for c in ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양'))
+
+def is_open(dt_str):
+    c = re.sub(r'[^0-9]', '', str(dt_str or ''))
+    try:
+        if len(c) >= 12: return datetime.strptime(c[:12], '%Y%m%d%H%M') > NOW
+        if len(c) >= 8: return datetime.strptime(c[:8], '%Y%m%d').replace(hour=23, minute=59) > NOW
+    except Exception: pass
+    return True
+
+def fetch_notices():
+    rgn_map = {}
+    for s, e in get_ranges(14):
+        for r in call_api(f'{URL_B}/getBidPblancListInfoPrtcptPsblRgn02', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
+            bno = str(r.get('bidNtceNo') or r.get('입찰 번호') or '')
+            rnm = str(r.get('prtcptPsblRgnNm') or r.get('IncntvRgnNm') or '')
+            if bno and rnm: rgn_map.setdefault(bno, set()).add(rnm)
+    ops = (('공사','getBidPblancListInfoCnstwk02','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getBidPblancListInfoServc02','getBidPblancListInfoServcBsisAmount02'),('물품','getBidPblancListInfoThng02','getBidPblancListInfoThngBsisAmount02'))
+    raw, seen = [], set()
+    for bt, lop, bop in ops:
+        for s, e in get_ranges(14):
+            for it in call_api(f'{URL_B}/{lop}', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
+                bno, title = str(it.get('bidNtceNo','')), str(it.get('bidNtceNm',''))
+                inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
+                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')): continue
+                r_str = ', '.join(sorted(rgn_map.get(bno, set()))) or str(it.get('cnstrtsiteRgnNm',''))
+                if not is_gw(f'{inst} {r_str} {title}'): continue
+                seen.add(bno); raw.append((bt, bop, it, r_str or '공고문참조'))
+    rows = []
+    for bt, bop, it, r_str in raw[:25]:
+        bno = str(it.get('bidNtceNo',''))
+        bi = next(iter(call_api(f'{URL_B}/{bop}', {'inqryDiv':'2','bidNtceNo':bno}, 1)), {})
+        amt = pd.to_numeric(bi.get('bssamt') or it.get('bssamt') or it.get('presmptPrce'), errors='coerce')
+        lrate = pd.to_numeric(it.get('sucsfbidLwltRate'), errors='coerce')
+        if pd.isna(lrate) or lrate <= 0:
+            m = re.search(r'(\d{2}(?:\.\d+)?)', str(it.get('sucsfbidMthdNm','')))
+            lrate = float(m.group(1)) if m else 88.0
+        aval = sum(float(pd.to_numeric(bi.get(k), errors='coerce') or 0) for k in ('sftyMngcst','sftyChckMngcst','rtrfundNon','mrfnHealthInsrprm','npnInsrprm','odsnLngtrmrcprInsrprm'))
+        inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
+        rng = 3 if any(k in inst for k in ('시','군','구','도','교육청')) else 2
+        rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
+    df = pd.DataFrame(rows)
+    print('Notices:', len(df), flush=True)
+    return df.sort_values('마감일시').reset_index(drop=True) if not df.empty else df
 def fetch_openings():
-    ops = (('怨듭궗','getOpengResultListInfoCnstwk','getOpengResultListInfoCnstwkPreparatoryPcDetail'),('?⑹뿭','getOpengResultListInfoServc','getOpengResultListInfoServcPreparatoryPcDetail'))
+    ops = (('공사','getOpengResultListInfoCnstwk','getOpengResultListInfoCnstwkPreparatoryPcDetail'),('용역','getOpengResultListInfoServc','getOpengResultListInfoServcPreparatoryPcDetail'))
     cands, seen = [], set()
     for s, e in get_ranges(42):
         for bt, lop, dop in ops:
@@ -19,22 +107,22 @@ def fetch_openings():
         if pd.notna(b_amt) and pd.notna(p_prc) and b_amt > 0 and p_prc > 0:
             rate = round((float(p_prc)/float(b_amt))*100, 4)
             if 97.0 <= rate <= 103.0:
-                rows.append({'媛쒖같?쇱떆':str(it.get('opengDt','')),'援щ텇':bt,'怨듦퀬紐?:str(it.get('bidNtceNm','')),'?섏슂湲곌?':str(it.get('dminsttNm','')),'湲곗큹湲덉븸':float(b_amt),'媛쒖같?덉젙媛寃?:float(p_prc),'?ъ젙??:rate})
+                rows.append({'개찰일시':str(it.get('opengDt','')),'구분':bt,'공고명':str(it.get('bidNtceNm','')),'수요기관':str(it.get('dminsttNm','')),'기초금액':float(b_amt),'개찰예정가격':float(p_prc),'사정율':rate})
     print('Openings:', len(rows), flush=True)
     return pd.DataFrame(rows)
 
 def get_top5(df, rng=None):
-    if df.empty: return [(100.22,'?쒖? 以묒떖'),(100.12,'?쎄컯??),(100.32,'?곷떒 怨듬왂'),(99.88,'?섎떒 諛⑹뼱'),(100.05,'?됯퇏 吏吏')]
+    if df.empty: return [(100.22,'표준 중심'),(100.12,'약강세'),(100.32,'상단 공략'),(99.88,'하단 방어'),(100.05,'평균 지지')]
     sub = df.copy()
     if rng is not None:
-        f = sub[(sub['?ъ젙??] >= 100.0 - rng) & (sub['?ъ젙??] <= 100.0 + rng)]
+        f = sub[(sub['사정율'] >= 100.0 - rng) & (sub['사정율'] <= 100.0 + rng)]
         if len(f) >= 5: sub = f
     bins = np.arange(97.0, 103.2, 0.2)
     labels = [f'{b:.2f}~{b+0.2:.2f}%' for b in bins[:-1]]
-    sub['bin'] = pd.cut(sub['?ъ젙??], bins=bins, labels=labels, right=False)
+    sub['bin'] = pd.cut(sub['사정율'], bins=bins, labels=labels, right=False)
     vc = sub['bin'].value_counts()
-    cands = [(round(float(sub[sub['bin']==b]['?ъ젙??].median()), 4), f'理쒕떎諛吏?{b})') for b in vc[vc>0].head(3).index]
-    cands += [(round(float(sub.head(10)['?ъ젙??].median()), 4), '理쒓렐10嫄?異붿꽭'), (round(float(sub['?ъ젙??].mean()), 4), '?꾩껜 ?됯퇏')]
+    cands = [(round(float(sub[sub['bin']==b]['사정율'].median()), 4), f'최다밀집({b})') for b in vc[vc>0].head(3).index]
+    cands += [(round(float(sub.head(10)['사정율'].median()), 4), '최근10건 추세'), (round(float(sub['사정율'].mean()), 4), '전체 평균')]
     out, used = [], set()
     for r, m in cands:
         if r not in used: used.add(r); out.append((r, m))
@@ -51,28 +139,28 @@ def main():
     t_all, t_r2, t_r3 = get_top5(df_o), get_top5(df_o, 2), get_top5(df_o, 3)
     crows = []
     for _, r in df_n.iterrows():
-        rec = t_r3 if r['踰붿쐞'] == 3 else t_r2
-        item = {'援щ텇':r['援щ텇'],'怨듦퀬踰덊샇':r['怨듦퀬踰덊샇'],'怨듦퀬紐?:r['怨듦퀬紐?],'?섏슂湲곌?':r['?섏슂湲곌?'],'吏??:r['吏??],'留덇컧?쇱떆':r['留덇컧?쇱떆'],'湲곗큹湲덉븸':r['湲곗큹湲덉븸'],'?섑븳??:r['?섑븳??],'URL':r['URL']}
+        rec = t_r3 if r['범위'] == 3 else t_r2
+        item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':r['공고명'],'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':r['기초금액'],'하한율':r['하한율'],'URL':r['URL']}
         for i, (rv, _) in enumerate(rec, 1):
-            item[f'{i}?쒖쐞?ъ젙??] = rv
-            item[f'{i}?쒖쐞?ъ같媛'] = int(np.ceil(((r['湲곗큹湲덉븸']*rv/100.0 - r['A媛?])*r['?섑븳??]/100.0) + r['A媛?])) if r['湲곗큹湲덉븸'] > 0 else 0
+            item[f'{i}순위사정율'] = rv
+            item[f'{i}순위투찰가'] = int(np.ceil(((r['기초금액']*rv/100.0 - r['A값'])*r['하한율']/100.0) + r['A값'])) if r['기초금액'] > 0 else 0
         crows.append(item)
     df_c = pd.DataFrame(crows)
     with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
-        (df_c.drop(columns=['URL'], errors='ignore') if not df_c.empty else pd.DataFrame([{'?덈궡':'留덇컧 ???좉퇋 怨듦퀬 ?놁쓬'}])).to_excel(w, sheet_name='?ㅻ뒛???낆같怨듦퀬', index=False)
-        pd.DataFrame([{'?쒖쐞':f'{i}?쒖쐞','?ъ젙??%)':r,'洹쇨굅':m} for i,(r,m) in enumerate(t_all,1)]).to_excel(w, sheet_name='異붿쿇?ъ젙????, index=False)
-        if not df_o.empty: df_o.to_excel(w, sheet_name='媛뺤썝_媛쒖같媛?대젰', index=False)
-    trs = ''.join([el('tr', ''.join([el('td',r['援щ텇']),el('td',r['怨듦퀬踰덊샇']),el('td',el('a',r['怨듦퀬紐?],f"href='{r['URL']}' target='_blank'"),"style='text-align:left'"),el('td',r['?섏슂湲곌?']),el('td',r['吏??]),el('td',r['留덇컧?쇱떆'],"style='color:#dc2626;font-weight:bold'"),el('td',f"{int(r['湲곗큹湲덉븸']):,}?? if r['湲곗큹湲덉븸']>0 else '誘멸났媛?),el('td',f"{int(r['1?쒖쐞?ъ같媛']):,}??({r['1?쒖쐞?ъ젙??]}%)" if r['1?쒖쐞?ъ같媛']>0 else '-',"style='background:#eff6ff;font-weight:bold;color:#1d4ed8'"),el('td',f"{int(r['2?쒖쐞?ъ같媛']):,}??({r['2?쒖쐞?ъ젙??]}%)" if r['2?쒖쐞?ъ같媛']>0 else '-',"style='background:#f0fdf4;font-weight:bold;color:#15803d'")])) for _, r in df_c.iterrows()]) or el('tr', el('td','?꾩옱 留덇컧 ?꾩씤 議곌굔 ?쇱튂 ?좉퇋 怨듦퀬媛 ?놁뒿?덈떎.',"colspan='9' style='padding:24px'"))
-    otrs = ''.join([el('tr', ''.join([el('td',r['媛쒖같?쇱떆']),el('td',r['援щ텇']),el('td',r['怨듦퀬紐?],"style='text-align:left'"),el('td',r['?섏슂湲곌?']),el('td',f"{int(r['湲곗큹湲덉븸']):,}??),el('td',f"{int(r['媛쒖같?덉젙媛寃?]):,}??),el('td',f"{r['?ъ젙??]:.4f}%","style='font-weight:bold'")])) for _, r in df_o.head(25).iterrows()]) or el('tr', el('td','媛쒖같 ?곗씠???놁쓬',"colspan='7' style='padding:20px'"))
+        (df_c.drop(columns=['URL'], errors='ignore') if not df_c.empty else pd.DataFrame([{'안내':'마감 전 신규 공고 없음'}])).to_excel(w, sheet_name='오늘의_입찰공고', index=False)
+        pd.DataFrame([{'순위':f'{i}순위','사정율(%)':r,'근거':m} for i,(r,m) in enumerate(t_all,1)]).to_excel(w, sheet_name='추천사정율5선', index=False)
+        if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
+    trs = ''.join([el('tr', ''.join([el('td',r['구분']),el('td',r['공고번호']),el('td',el('a',r['공고명'],f"href='{r['URL']}' target='_blank'"),"style='text-align:left'"),el('td',r['수요기관']),el('td',r['지역']),el('td',r['마감일시'],"style='color:#dc2626;font-weight:bold'"),el('td',f"{int(r['기초금액']):,}원" if r['기초금액']>0 else '미공개'),el('td',f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가']>0 else '-',"style='background:#eff6ff;font-weight:bold;color:#1d4ed8'"),el('td',f"{int(r['2순위투찰가']):,}원 ({r['2순위사정율']}%)" if r['2순위투찰가']>0 else '-',"style='background:#f0fdf4;font-weight:bold;color:#15803d'")])) for _, r in df_c.iterrows()]) or el('tr', el('td','현재 마감 전인 조건 일치 신규 공고가 없습니다.',"colspan='9' style='padding:24px'"))
+    otrs = ''.join([el('tr', ''.join([el('td',r['개찰일시']),el('td',r['구분']),el('td',r['공고명'],"style='text-align:left'"),el('td',r['수요기관']),el('td',f"{int(r['기초금액']):,}원"),el('td',f"{int(r['개찰예정가격']):,}원"),el('td',f"{r['사정율']:.4f}%","style='font-weight:bold'")])) for _, r in df_o.head(25).iterrows()]) or el('tr', el('td','개찰 데이터 없음',"colspan='7' style='padding:20px'"))
     top1_r = next(iter(t_all), (100.22,''))
-    avg_s = f"{df_o['?ъ젙??].mean():.4f}%" if not df_o.empty else '-'
-    med_s = f"{df_o['?ъ젙??].median():.4f}%" if not df_o.empty else '-'
+    avg_s = f"{df_o['사정율'].mean():.4f}%" if not df_o.empty else '-'
+    med_s = f"{df_o['사정율'].median():.4f}%" if not df_o.empty else '-'
     css = "body{font-family:'Malgun Gothic',sans-serif;background:#f1f5f9;margin:0;padding:16px;color:#1e293b}.wrap{max-width:1360px;margin:auto}.top{background:#1e3a8a;color:#fff;padding:20px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}.btn{background:#10b981;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:16px 0}.card{background:#fff;padding:16px;border-radius:10px;border-left:4px solid #2563eb}.box{background:#fff;padding:18px;border-radius:10px;margin-bottom:18px;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;text-align:center}th,td{padding:9px;border-bottom:1px solid #e2e8f0}th{background:#f8fafc}"
-    head = el('head', el('meta','',"charset='UTF-8'")+el('meta','',"name='viewport' content='width=device-width,initial-scale=1'")+el('title','媛뺤썝???낆같 紐⑤떇 釉뚮━??)+el('style',css))
-    top_b = el('div', el('div', el('h2','媛뺤썝???낆같 紐⑤떇 釉뚮━???덊럹?댁?',"style='margin:0 0 6px'")+el('div',f"吏?? 媛뺤썝?밸퀎?먯튂??| 醫낅ぉ: {', '.join(KEYWORDS)} | 媛깆떊: {NOW.strftime('%Y-%m-%d %H:%M (KST)')}","style='font-size:13px;color:#cbd5e1'"))+el('a','?묒? ?ㅼ슫濡쒕뱶',"class='btn' href='./latest_bid_report.xlsx' download"), "class='top'")
-    cards = el('div', el('div','留덇컧 ???좉퇋 怨듦퀬'+el('h3',f'{len(df_c)}嫄?),"class='card'")+el('div','1?쒖쐞 異붿쿇 ?ъ젙??+el('h3',f'{top1_r:.4f}%'),"class='card' style='border-left-color:#059669'")+el('div','媛뺤썝 媛쒖같 ?됯퇏 / 以묒븰'+el('h3',f'{avg_s} / {med_s}'),"class='card' style='border-left-color:#d97706'")+el('div','遺꾩꽍 媛쒖같 ?쒕낯??+el('h3',f'{len(df_o)}嫄?),"class='card' style='border-left-color:#7c3aed'"), "class='cards'")
-    box1 = el('div', el('h3','?ㅻ뒛???낆같怨듦퀬 諛?異붿쿇 ?ъ같湲덉븸 (留덇컧?꾨컯??',"style='margin-top:0'")+el('table', el('thead',el('tr',''.join([el('th',h) for h in ('援щ텇','怨듦퀬踰덊샇','?낆같怨듦퀬紐?,'?섏슂湲곌?','李멸?吏??,'留덇컧?쇱떆','湲곗큹湲덉븸','1?쒖쐞 異붿쿇?ъ같媛','2?쒖쐞 異붿쿇?ъ같媛')])))+el('tbody',trs)), "class='box'")
-    box2 = el('div', el('h3','理쒓렐 媛뺤썝??媛쒖같?덉젙媛寃?媛쒖같媛) ?대젰 (理쒖떊 25嫄?',"style='margin-top:0'")+el('table', el('thead',el('tr',''.join([el('th',h) for h in ('媛쒖같?쇱떆','援щ텇','?낆같怨듦퀬紐?,'?섏슂湲곌?','湲곗큹湲덉븸','媛쒖같?덉젙媛寃?,'?ъ젙??)])))+el('tbody',otrs)), "class='box'")
+    head = el('head', el('meta','',"charset='UTF-8'")+el('meta','',"name='viewport' content='width=device-width,initial-scale=1'")+el('title','강원도 입찰 모닝 브리핑')+el('style',css))
+    top_b = el('div', el('div', el('h2','강원도 입찰 모닝 브리핑 홈페이지',"style='margin:0 0 6px'")+el('div',f"지역: 강원특별자치도 | 종목: {', '.join(KEYWORDS)} | 갱신: {NOW.strftime('%Y-%m-%d %H:%M (KST)')}","style='font-size:13px;color:#cbd5e1'"))+el('a','엑셀 다운로드',"class='btn' href='./latest_bid_report.xlsx' download"), "class='top'")
+    cards = el('div', el('div','마감 전 신규 공고'+el('h3',f'{len(df_c)}건'),"class='card'")+el('div','1순위 추천 사정율'+el('h3',f'{top1_r:.4f}%'),"class='card' style='border-left-color:#059669'")+el('div','강원 개찰 평균 / 중앙'+el('h3',f'{avg_s} / {med_s}'),"class='card' style='border-left-color:#d97706'")+el('div','분석 개찰 표본수'+el('h3',f'{len(df_o)}건'),"class='card' style='border-left-color:#7c3aed'"), "class='cards'")
+    box1 = el('div', el('h3','오늘의 입찰공고 및 추천 투찰금액 (마감임박순)',"style='margin-top:0'")+el('table', el('thead',el('tr',''.join([el('th',h) for h in ('구분','공고번호','입찰공고명','수요기관','참가지역','마감일시','기초금액','1순위 추천투찰가','2순위 추천투찰가')])))+el('tbody',trs)), "class='box'")
+    box2 = el('div', el('h3','최근 강원도 개찰예정가격(개찰가) 이력 (최신 25건)',"style='margin-top:0'")+el('table', el('thead',el('tr',''.join([el('th',h) for h in ('개찰일시','구분','입찰공고명','수요기관','기초금액','개찰예정가격','사정율')])))+el('tbody',otrs)), "class='box'")
     html = f"{chr(60)}!DOCTYPE html{chr(62)}" + el('html', head + el('body', el('div', top_b + cards + box1 + box2, "class='wrap'")), "lang='ko'")
     with open('index.html', 'w', encoding='utf-8') as f: f.write(html)
     print('SUCCESS', flush=True)
