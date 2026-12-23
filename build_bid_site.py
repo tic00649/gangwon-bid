@@ -97,34 +97,29 @@ def fetch_notices():
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
     d2b_base = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
     d2b_ops = ('getFcltyCmpetBidPblancList', 'getFcltyOthbcVltrnNtatPlanList', 'getDmstcCmpetBidPblancList', 'getDmstcOthbcVltrnNtatPlanList')
-    bgn_8 = (NOW - timedelta(days=20)).strftime('%Y%m%d')
-    end_8 = NOW.strftime('%Y%m%d')
     d2b_cnt = 0
     for op in d2b_ops:
         try:
-            q1 = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 100, 'inqryDiv': '1', 'inqryBgnDt': bgn_8 + '0000', 'inqryEndDt': end_8 + '2359'}
+            q1 = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 100}
             r1 = SES.get(f'{d2b_base}/{op}', params=q1, timeout=15)
             if r1.status_code != 200: continue
             root = ET.fromstring(r1.text)
             tot = int(root.findtext('.//totalCount') or 0)
+            first_item = root.find('.//item')
+            sample = {c.tag: (c.text or '')[:20] for c in list(first_item)[:6]} if first_item is not None else {}
+            print('D2B info:', op, 'tot=', tot, 'sample=', sample, flush=True)
             pages = [1]
             if tot > 100:
                 last_p = (tot + 99) // 100
-                pages = list(range(max(1, last_p - 2), last_p + 1))
-            for pg in pages:
-                if pg == 1:
-                    rt = root
-                else:
-                    q2 = {**q1, 'pageNo': pg}
-                    r2 = SES.get(f'{d2b_base}/{op}', params=q2, timeout=15)
-                    if r2.status_code != 200: continue
-                    rt = ET.fromstring(r2.text)
+                pages = [1, last_p - 1, last_p]
+            for pg in sorted(set(p for p in pages if p >= 1)):
+                rt = root if pg == 1 else ET.fromstring(SES.get(f'{d2b_base}/{op}', params={**q1, 'pageNo': pg}, timeout=15).text)
                 for item in rt.iter('item'):
                     d = {child.tag: (child.text or '').strip() for child in item}
-                    bno = d.get('bidPblancNo') or d.get('pblancNo') or d.get('ntatPlanNo') or ''
-                    title = d.get('bidPblancNm') or d.get('pblancNm') or d.get('ntatPlanNm') or ''
-                    inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '국방부'
-                    clse = d.get('biddocPresentnClosDt') or d.get('bidClseDt') or d.get('presentnClosDt') or ''
+                    bno = d.get('bidPblancNo') or d.get('pblancNo') or d.get('ntatPlanNo') or d.get('bidNtceNo') or ''
+                    title = d.get('bidPblancNm') or d.get('pblancNm') or d.get('ntatPlanNm') or d.get('bidNtceNm') or ''
+                    inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or d.get('grntInsttNm') or '국방부'
+                    clse = d.get('biddocPresentnClosDt') or d.get('bidClseDt') or d.get('presentnClosDt') or d.get('closDt') or ''
                     rgn = d.get('cnstrtsiteRgnNm') or d.get('prtcptPsblRgnNm') or d.get('areaNm') or ''
                     if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
                     if not is_gw(f'{inst} {rgn} {title}'): continue
