@@ -1,0 +1,40 @@
+name: Daily Gangwon Bid Briefing Update
+
+on:
+  schedule:
+    # 매일 아침 한국시간(KST) 07:00 실행 (UTC 기준 전날 22:00)
+    - cron: '0 22 * * *'
+  # 깃허브 웹사이트에서 수동으로 즉시 실행 버튼(Run workflow)도 사용 가능
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 저장소 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 환경 설정
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 필수 라이브러리 설치
+        run: |
+          pip install requests pandas openpyxl numpy
+
+      - name: 나라장터 입찰공고 및 개찰가 데이터 수집·분석 실행
+        env:
+          G2B_SERVICE_KEY: ${{ secrets.G2B_SERVICE_KEY }}
+        run: |
+          python build_bid_site.py
+
+      - name: 생성된 홈페이지(index.html) 및 엑셀 리포트 자동 커밋·배포
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add index.html latest_bid_report.xlsx
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update daily Gangwon bid briefing" && git push)
