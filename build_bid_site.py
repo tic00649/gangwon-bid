@@ -106,7 +106,7 @@ def fetch_notices():
             root = ET.fromstring(r1.text)
             tot = int(root.findtext('.//totalCount') or 0)
             last_p = max(1, (tot + 99) // 100)
-            for pg in range(1, last_p + 1):
+            for pg in sorted(set([1, max(1, last_p - 1), last_p])):
                 rt = root if pg == 1 else ET.fromstring(SES.get(f'{d2b_base}/{op}', params={**q1, 'pageNo': pg}, timeout=15).text)
                 for item in rt.iter('item'):
                     d = {child.tag: (child.text or '').strip() for child in item}
