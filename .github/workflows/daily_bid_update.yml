@@ -2,7 +2,7 @@ name: Daily Gangwon Bid Briefing Update
 
 on:
   schedule:
-    - cron: '0 22 * * *'
+    - cron: '0 22 * * *' # Daily at 07:00 KST
   workflow_dispatch:
 
 permissions:

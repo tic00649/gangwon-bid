@@ -2,6 +2,7 @@ import os, re, json, time, requests, numpy as np, pandas as pd
 import xml.etree.ElementTree as ET
 from html import unescape, escape
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from urllib.parse import unquote, urlencode
 from openpyxl import load_workbook
 
@@ -37,6 +38,12 @@ SES = requests.Session()
 URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
 URL_S = 'https://' + 'apis.data.go.kr/1230000/as/ScsbidInfoService'
 URL_D = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
+OPENING_ENDPOINTS = {
+    '공사': ('Cnstwk', 'getOpengResultListInfoCnstwkPreparPcDetail'),
+    '용역': ('Servc', 'getOpengResultListInfoServcPreparPcDetail'),
+    '물품': ('Thng', 'getOpengResultListInfoThngPreparPcDetail'),
+}
+DEFAULT_RECOMMENDATION_RATE = 99.4607
 D2B_HOME = 'https://' + 'www.d2b.go.kr'
 G2B_HOME = 'https://' + 'www.g2b.go.kr'
 BAD_RGNS = ('제주', '경남', '경상남도', '경기도', '서울특별시', '인천광역시', '충청', '충남', '충북', '전라', '전남', '전북', '경북', '경상북도', '부산광역시', '대구광역시', '광주광역시', '대전광역시', '울산광역시', '세종특별자치시')
@@ -385,6 +392,242 @@ def load_report_data(path='latest_bid_report.xlsx'):
         return recommendations, results
     finally:
         workbook.close()
+
+def parse_opening_datetime(value):
+    text = str(value if value is not None else '').strip()
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y%m%d%H%M%S', '%Y%m%d%H%M'):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+def parse_api_number(value):
+    try:
+        text = str(value if value is not None else '').replace(',', '').replace('%', '').strip()
+        if text.lower() in ('', 'nan', 'none', '<na>'):
+            return None
+        number = float(text)
+        return number if np.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+def fetch_yesterday_openings(target_date=None):
+    target_date = target_date or (NOW.date() - timedelta(days=1))
+    date_start = target_date.strftime('%Y%m%d') + '0000'
+    date_end = target_date.strftime('%Y%m%d') + '2359'
+    records = []
+    for bid_type, (suffix, detail_operation) in OPENING_ENDPOINTS.items():
+        operation = f'getOpengResultListInfo{suffix}'
+        items = call_api(
+            f'{URL_S}/{operation}',
+            {'inqryDiv': '3', 'inqryBgnDt': date_start, 'inqryEndDt': date_end},
+            10,
+        )
+        candidates = {}
+        for item in items:
+            opened_at = parse_opening_datetime(item.get('opengDt'))
+            title = str(item.get('bidNtceNm') or '')
+            bid_no = str(item.get('bidNtceNo') or '')
+            if (
+                not opened_at or opened_at.date() != target_date or not title or not bid_no
+                or not work_match(title, bid_type, ())
+                or str(item.get('progrsDivCdNm') or '') not in ('', '개찰완료')
+            ):
+                continue
+            key = (bid_no, str(item.get('bidNtceOrd') or ''))
+            candidates.setdefault(key, (item, opened_at))
+
+        for (bid_no, bid_order), (item, opened_at) in candidates.items():
+            details = call_api(
+                f'{URL_S}/{detail_operation}',
+                {
+                    'inqryDiv': '2',
+                    'bidNtceNo': bid_no,
+                    'bidNtceOrd': bid_order or '000',
+                },
+                2,
+            )
+            detail = None
+            for candidate in details:
+                candidate_bid_no = str(candidate.get('bidNtceNo') or '')
+                candidate_order = str(candidate.get('bidNtceOrd') or '')
+                candidate_opened_at = parse_opening_datetime(candidate.get('opengDt'))
+                if candidate_bid_no and candidate_bid_no != bid_no:
+                    continue
+                if bid_order and candidate_order and candidate_order != bid_order:
+                    continue
+                if candidate_opened_at and candidate_opened_at.date() != target_date:
+                    continue
+                base = parse_api_number(candidate.get('bssamt'))
+                estimated = parse_api_number(candidate.get('presmptPrce'))
+                if base and estimated and base > 0 and estimated > 0:
+                    detail = (base, estimated)
+                    break
+            if not detail:
+                diag('개찰 예정가격 상세 누락', 0, f'{bid_no}: 기초금액 또는 예정가격 없음')
+                continue
+            base, estimated = detail
+            records.append({
+                '공고번호': bid_no,
+                '공고차수': bid_order,
+                '개찰일시': opened_at.strftime('%Y-%m-%d %H:%M:%S'),
+                '구분': bid_type,
+                '공고명': str(item.get('bidNtceNm') or ''),
+                '수요기관': str(item.get('dminsttNm') or item.get('ntceInsttNm') or ''),
+                '기초금액': base,
+                '개찰예정가격': estimated,
+                '사정율': round(estimated / base * 100, 4),
+            })
+    return records
+
+def load_openings_history(path='openings_history.json'):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding='utf-8-sig') as history_file:
+        history = json.load(history_file)
+    if not isinstance(history, list):
+        raise ValueError(f'{path} must contain a JSON list')
+    return [item for item in history if isinstance(item, dict)]
+
+def opening_history_keys(item):
+    opened_at = parse_opening_datetime(item.get('개찰일시'))
+    opened_day = opened_at.strftime('%Y-%m-%d') if opened_at else ''
+    bid_no = str(item.get('공고번호') or '')
+    order = str(item.get('공고차수') or '')
+    notice_key = (bid_no, order, str(item.get('개찰일시') or '')) if bid_no else None
+    text_key = (
+        opened_day,
+        str(item.get('구분') or ''),
+        re.sub(r'[\W_]+', '', str(item.get('공고명') or '')).lower(),
+        re.sub(r'[\W_]+', '', str(item.get('수요기관') or '')).lower(),
+    )
+    return notice_key, text_key
+
+def merge_openings_history(existing, fresh, as_of_date=None):
+    as_of_date = as_of_date or NOW.date()
+    merged = list(existing)
+    notice_keys, legacy_text_keys = set(), set()
+    for item in merged:
+        notice_key, text_key = opening_history_keys(item)
+        if notice_key:
+            notice_keys.add(notice_key)
+        else:
+            legacy_text_keys.add(text_key)
+    for item in fresh:
+        notice_key, text_key = opening_history_keys(item)
+        if (
+            (notice_key and notice_key in notice_keys)
+            or (notice_key and text_key in legacy_text_keys)
+            or (not notice_key and text_key in legacy_text_keys)
+        ):
+            continue
+        merged.append(item)
+        if notice_key:
+            notice_keys.add(notice_key)
+        else:
+            legacy_text_keys.add(text_key)
+    cutoff = as_of_date - timedelta(days=180)
+    merged = [
+        item for item in merged
+        if not (parse_opening_datetime(item.get('개찰일시')) and
+                parse_opening_datetime(item.get('개찰일시')).date() < cutoff)
+    ]
+    return sorted(merged, key=lambda item: str(item.get('개찰일시') or ''), reverse=True)
+
+def save_openings_history(history, path='openings_history.json'):
+    with open(path, 'w', encoding='utf-8') as history_file:
+        json.dump(history, history_file, ensure_ascii=False, indent=2)
+        history_file.write('\n')
+
+def recommendation_rate_for(bid_type, history, as_of_date):
+    previous_day = as_of_date - timedelta(days=1)
+    recent_start = as_of_date - timedelta(days=30)
+    samples = []
+    for item in history:
+        opened_at = parse_opening_datetime(item.get('개찰일시'))
+        rate = parse_api_number(item.get('사정율'))
+        if (
+            not opened_at or rate is None or not 80 <= rate <= 120
+            or opened_at.date() >= as_of_date
+        ):
+            continue
+        samples.append((opened_at.date(), str(item.get('구분') or ''), rate))
+
+    yesterday = [rate for day, kind, rate in samples if day == previous_day and kind == bid_type]
+    if yesterday:
+        return median(yesterday), f'전일 {previous_day:%m-%d} {len(yesterday)}건', len(yesterday)
+
+    recent_type = [
+        rate for day, kind, rate in samples
+        if recent_start <= day < as_of_date and kind == bid_type
+    ]
+    if recent_type:
+        return median(recent_type), f'최근 30일 {bid_type} {len(recent_type)}건', len(recent_type)
+
+    recent_all = [
+        rate for day, _, rate in samples
+        if recent_start <= day < as_of_date
+    ]
+    if recent_all:
+        return median(recent_all), f'최근 30일 전체 {len(recent_all)}건', len(recent_all)
+    return None, '기존 기본 추천율 사용', 0
+
+def build_daily_recommendations(today_df, existing_recommendations, history, as_of_date=None):
+    as_of_date = as_of_date or NOW.date()
+    recommendations = dict(existing_recommendations or {})
+    rates = {
+        bid_type: recommendation_rate_for(bid_type, history, as_of_date)
+        for bid_type in OPENING_ENDPOINTS
+    }
+    if today_df is not None and not today_df.empty:
+        for _, row in today_df.iterrows():
+            bid_no = str(row.get('공고번호') or '')
+            bid_type = str(row.get('구분') or '')
+            base = parse_api_number(row.get('기초금액'))
+            lower_rate = parse_api_number(row.get('하한율')) or 88.0
+            a_value = parse_api_number(row.get('A값')) or 0.0
+            if not bid_no or not base or base <= 0:
+                continue
+            rate, _, _ = rates.get(bid_type, (None, '', 0))
+            previous = recommendations.get(bid_no, {})
+            if rate is None:
+                rate = parse_api_number(previous.get('rate')) or DEFAULT_RECOMMENDATION_RATE
+            estimated_price = base * rate / 100
+            if a_value > 0 and estimated_price > a_value:
+                amount = a_value + (estimated_price - a_value) * lower_rate / 100
+            else:
+                amount = estimated_price * lower_rate / 100
+            recommendations[bid_no] = {'rate': rate, 'amount': round(amount)}
+
+    by_type = {}
+    for bid_type, (rate, source, count) in rates.items():
+        by_type[bid_type] = {
+            'rate': rate,
+            'source': source,
+            'count': count,
+        }
+    yesterday = as_of_date - timedelta(days=1)
+    yesterday_count = sum(
+        1 for item in history
+        if (parse_opening_datetime(item.get('개찰일시')) and
+            parse_opening_datetime(item.get('개찰일시')).date() == yesterday)
+    )
+    latest_date = max(
+        (
+            parse_opening_datetime(item.get('개찰일시')).date()
+            for item in history
+            if parse_opening_datetime(item.get('개찰일시')) and
+            parse_opening_datetime(item.get('개찰일시')).date() < as_of_date
+        ),
+        default=None,
+    )
+    return recommendations, {
+        'as_of_date': yesterday.strftime('%Y-%m-%d'),
+        'yesterday_count': yesterday_count,
+        'latest_history_date': latest_date.strftime('%Y-%m-%d') if latest_date else None,
+        'by_type': by_type,
+    }
 
 def render_today_table(df, recommendations=None):
     recommendations = recommendations or {}
@@ -749,9 +992,44 @@ function runQualJudge() {
 </script>
 """
 
-def build_html(today_df, recommendations=None, results=None):
+def render_update_banner(recommendation_info=None, updated_at=None, active_types=None):
+    updated_at = updated_at or NOW
+    timestamp = updated_at.strftime('%Y-%m-%d %H:%M KST')
+    recommendation_info = recommendation_info or {}
+    by_type = recommendation_info.get('by_type') or {}
+    active_types = active_types or tuple(by_type)
+    sources = [
+        f'{escape(bid_type)}: {escape(by_type[bid_type]["source"])}'
+        for bid_type in active_types
+        if bid_type in by_type
+    ]
+    source_text = ' · '.join(sources) or '기존 기본 추천율 사용'
+    previous_date = escape(str(recommendation_info.get('as_of_date') or '전일'))
+    latest_date = recommendation_info.get('latest_history_date')
+    if recommendation_info.get('yesterday_count'):
+        opening_text = (
+            f'전일({previous_date}) 개찰 예정가격 자료 '
+            f'{int(recommendation_info["yesterday_count"])}건 반영'
+        )
+    elif latest_date:
+        opening_text = f'전일 자료 없음 · 최근 개찰 기록 {escape(str(latest_date))} 기준'
+    else:
+        opening_text = '개찰 이력 부족 · 기존 기본 추천율 사용'
+    return (
+        '<aside class="site-update" aria-label="사이트 및 추천금액 업데이트 정보">'
+        f'<strong>마지막 업데이트: {escape(timestamp)}</strong>'
+        f'<p>추천 기준: {opening_text}</p>'
+        f'<small>공종별 사정율 자료: {source_text}. 전일 동일 공종의 예정가격/기초금액 비율 중앙값을 우선 사용하고, 표본이 없으면 최근 30일 중앙값을 사용합니다. 추천금액은 하한율과 A값을 반영한 참고치이며 낙찰을 보장하지 않습니다.</small>'
+        '</aside>'
+    )
+
+def build_html(today_df, recommendations=None, results=None, recommendation_info=None, updated_at=None):
     table_html = render_today_table(today_df, recommendations)
     results_html = render_opening_results(results or [])
+    active_types = tuple(
+        sorted({str(value) for value in today_df['구분'].dropna()})
+    ) if today_df is not None and not today_df.empty and '구분' in today_df else ()
+    update_banner = render_update_banner(recommendation_info, updated_at, active_types)
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -772,6 +1050,10 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 .recommendation-summary{{margin:0 0 10px;padding:12px 14px;border-left:4px solid #2563eb;border-radius:6px;background:#eff6ff;color:#0f172a;font-size:16px;line-height:1.45}}
 .recommendation-summary strong{{display:block;font-size:18px}}
 .recommendation-summary small{{display:block;margin-top:4px;color:#475569;font-size:14px;font-weight:600}}
+.site-update{{margin:0 0 14px;padding:12px 14px;border:1px solid #cbd5e1;border-left:5px solid #0f766e;border-radius:8px;background:#fff;font-size:15px;line-height:1.5}}
+.site-update strong{{display:block;color:#0f172a;font-size:17px}}
+.site-update p{{margin:4px 0}}
+.site-update small{{display:block;color:#475569;font-size:13px}}
 .deadline-urgent{{background:#fef2f2!important;color:#991b1b!important;border-color:#ef4444!important;font-weight:800}}
 .deadline-urgent-label{{display:block;margin-top:4px;padding:2px 5px;border-radius:4px;background:#fee2e2;color:#991b1b;font-size:13px;font-weight:800}}
 #todayBidTable th:nth-child(1),#todayBidTable td:nth-child(1),
@@ -825,6 +1107,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 </style>
 </head>
 <body>
+{update_banner}
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}
 <h2>오늘의 입찰공고</h2>
@@ -842,10 +1125,24 @@ def main():
     df = fetch_notices()
     if FAILED:
         raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
-    html = build_html(df, recommendations, results)
+    yesterday_openings = fetch_yesterday_openings()
+    if FAILED:
+        raise RuntimeError('전일 개찰자료 수집에 실패하여 기존 페이지와 추천금액을 보존합니다.')
+    opening_history = merge_openings_history(load_openings_history(), yesterday_openings)
+    if yesterday_openings:
+        save_openings_history(opening_history)
+    recommendations, recommendation_info = build_daily_recommendations(
+        df, recommendations, opening_history
+    )
+    updated_at = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
+    html = build_html(df, recommendations, results, recommendation_info, updated_at)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
-    print('Wrote index.html', flush=True)
+    print(
+        f'Wrote index.html at {updated_at:%Y-%m-%d %H:%M} KST; '
+        f'yesterday opening records: {len(yesterday_openings)}',
+        flush=True,
+    )
 
 if __name__ == '__main__':
     main()
