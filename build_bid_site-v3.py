@@ -1,0 +1,422 @@
+import os, re, json, time, requests, numpy as np, pandas as pd
+import xml.etree.ElementTree as ET
+from html import unescape, escape
+from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote, urlencode
+
+KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
+KW_MAP = {
+    '공사': ('전기공사', '기계설비공사'),
+    '용역': ('전기안전관리대행',),
+    '물품': ('자동제어', '계측제어'),
+    '국방': ('전기공사', '기계설비공사', '전기안전관리대행', '자동제어', '계측제어')
+}
+KEYWORDS = tuple(set(sum(KW_MAP.values(), ())))
+NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
+SES = requests.Session()
+URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
+URL_S = 'https://' + 'apis.data.go.kr/1230000/as/ScsbidInfoService'
+URL_D = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
+D2B_HOME = 'https://' + 'www.d2b.go.kr'
+G2B_HOME = 'https://' + 'www.g2b.go.kr'
+BAD_RGNS = ('제주', '경남', '경상남도', '경기도', '서울특별시', '인천광역시', '충청', '충남', '충북', '전라', '전남', '전북', '경북', '경상북도', '부산광역시', '대구광역시', '광주광역시', '대전광역시', '울산광역시', '세종특별자치시')
+GW_CITIES = ('강원', '춘천', '원주', '강릉', '동해', '태백', '속초', '삼척', '홍천', '횡성', '영월', '평창', '정선', '철원', '화천', '양구', '인제', '고성', '양양')
+OTHER_CITIES = ('춘천', '원주', '강릉', '동해', '태백', '속초', '삼척', '홍천', '횡성', '평창', '정선', '철원', '화천', '양구', '인제', '고성', '양양')
+MIL_KEYS = ('육군', '공군', '해군', '국방', '국군', '국방시설본부', '재정관리단', '사단', '군단', '여단', '연대', '대대', '시설단', '사령부', '군지사', '전비', '함대')
+
+def get_ranges(days):
+    res, cur = list(), NOW - timedelta(days=days)
+    while cur < NOW:
+        nxt = min(cur + timedelta(days=6), NOW)
+        res.append((cur.strftime('%Y%m%d0000'), nxt.strftime('%Y%m%d2359')))
+        cur = nxt + timedelta(minutes=1)
+    return res
+
+FAILED = set()
+DIAG = dict()
+
+def diag(name, count=0, note=''):
+    d = DIAG.setdefault(name, {'항목': name, '건수': 0, '오류': ''})
+    d['건수'] += count
+    if note and not d['오류']: d['오류'] = note.replace(KEY or ' ', '***')[:200]
+
+def call_api(url, params, max_pages=10):
+    out, op = list(), url.split('/')[-1]
+    for p in range(1, max_pages + 1):
+        try:
+            r = SES.get(url, params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}, timeout=20)
+            if r.status_code != 200:
+                print('HTTP error', op, r.status_code, flush=True); diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}'); FAILED.add(op); break
+            try: resp = r.json().get('response') or {}
+            except ValueError:
+                diag(op, 0, 'JSON 아님: ' + r.text[:150]); FAILED.add(op); break
+            if not resp: diag(op, 0, '예상 밖 응답: ' + r.text[:150])
+            if str((resp.get('header') or {}).get('resultCode', '')) not in ('', '00'):
+                print('API error', op, resp.get('header'), flush=True); diag(op, 0, f"API {resp.get('header')}"); FAILED.add(op); break
+            body = resp.get('body') or {}
+            items = body.get('items') or list()
+            if isinstance(items, dict): items = items.get('item') or [items]
+            if isinstance(items, dict): items = [items]
+            if not items: break
+            out.extend(items); diag(op, len(items))
+            total = int(body.get('totalCount', len(items)))
+            if len(out) >= total: break
+            if p == max_pages: print('Truncated', op, total, flush=True); FAILED.add(op)
+            time.sleep(0.08)
+        except Exception as ex:
+            print('API fail', op, type(ex).__name__, flush=True); diag(op, 0, type(ex).__name__); FAILED.add(op); break
+    diag(op)
+    return out
+
+def title_match(title, bt):
+    t = re.sub(r'\s+', '', title)
+    if bt in ('용역', '국방') and '전기안전관리' in t and '대행' in t: return True
+    return any(k in t for k in KW_MAP.get(bt, KEYWORDS))
+
+def is_sidam(item):
+    """전자시담·수의시담 공고: 제목이나 입찰·계약 방식에 '시담'이 있으면 제외"""
+    keys = ('bidNtceNm', 'bidMethdNm', 'cntrctCnclsMthdNm', 'sucsfbidMthdNm', 'cntrwkNm', 'bidNm', 'pblancNm', 'reprsntPrdlstNm', 'bidStle', 'cntrctMth', 'bidMth')
+    return any('시담' in str(item.get(k) or '') for k in keys)
+
+LICENSES = ('전기공사업', '기계설비', '기계가스설비')
+
+def work_match(title, bt, lic):
+    """공사는 업종제한이 전기공사·기계설비인 것만. 업종 정보가 없으면 제목으로 판단."""
+    if bt == '공사' and lic:
+        return any(k in ' '.join(lic).replace(' ', '') for k in LICENSES)
+    return title_match(title, bt)
+
+def region_label(regs):
+    """제한 없음 -> 전국, 강원 전체/영월 -> 해당 지역, 그 외 -> None(제외)"""
+    regs = [x.strip() for x in regs if x and x.strip()]
+    if not regs or any('전국' in x or '제한없음' in x.replace(' ', '') for x in regs): return '전국'
+    keep = [x for x in regs if '영월' in x or x in ('강원', '강원도', '강원특별자치도')]
+    return ', '.join(sorted({' '.join(x.split()[:2]) for x in keep})) or None
+
+def is_open(dt_str):
+    c = re.sub(r'[^0-9]', '', str(dt_str or ''))
+    try:
+        if len(c) >= 12: return datetime.strptime(c[:12], '%Y%m%d%H%M') > NOW
+        if len(c) >= 8: return datetime.strptime(c[:8], '%Y%m%d').replace(hour=23, minute=59) > NOW
+    except Exception: pass
+    return False
+
+def fetch_notices():
+    rgn_map = {}
+    rgn_op = 'getBidPblancListInfoPrtcptPsblRgn02'
+    for s, e in get_ranges(21):
+        for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
+            bno, rnm = str(r.get('bidNtceNo') or ''), str(r.get('prtcptPsblRgnNm') or '')
+            if bno and rnm: rgn_map.setdefault(bno, set()).add(rnm)
+    lic_map = {}
+    for s, e in get_ranges(21):
+        for r in call_api(f'{URL_B}/getBidPblancListInfoLicenseLimit02', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
+            names = [str(r.get(k) or '') for k in ('lcnsLmtNm', 'permsnIndstrytyList')]
+            lic_map.setdefault(str(r.get('bidNtceNo', '')), set()).update(n for n in names if n)
+    rows, seen = list(), set()
+    for bt, suffix in (('공사', 'Cnstwk'), ('용역', 'Servc'), ('물품', 'Thng')):
+        found, basis = list(), {}
+        for s, e in get_ranges(21):
+            q = {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}
+            for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}02', q, 30):
+                bno, title = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', ''))
+                st_txt = str(it.get('bidNtceSttusNm') or '') + str(it.get('ntceKindNm') or '')
+                if any(x in st_txt for x in ('취소', '유찰')): continue
+                if not bno or bno in seen or '소방' in title or '산업안전' in title or not work_match(title, bt, lic_map.get(bno)) or not is_open(it.get('bidClseDt')): continue
+                diag(f'{bt} 검색어·마감 통과', 1)
+                if is_sidam(it): diag('시담 제외', 1); continue
+                region = region_label(rgn_map.get(bno, set()))
+                if region is None: diag(f'{bt} 지역제한 제외', 1); continue
+                if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
+                seen.add(bno); found.append((it, region))
+            for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount02', q, 20):
+                basis[str(b.get('bidNtceNo', ''))] = b
+        for it, region in found:
+            bno = str(it.get('bidNtceNo', ''))
+            if region in ('전국', '확인필요'):
+                FAILED.discard(rgn_op)
+                again = {str(r.get('prtcptPsblRgnNm') or '') for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '2', 'bidNtceNo': bno}, 2) if str(r.get('bidNtceNo', bno)) == bno} - {''}
+                region = '확인필요' if rgn_op in FAILED else region_label(again)
+                if region is None:
+                    diag('재조회로 지역제한 제외', 1); continue
+            bi = basis.get(bno, {})
+            br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
+            amt = float(br) if (pd.notna(br) and br > 0) else (round(float(pr) * 1.1) if (pd.notna(pr) and pr > 0) else 0.0)
+            lr = pd.to_numeric(it.get('sucsfbidLwltRate'), errors='coerce')
+            if pd.isna(lr) or lr <= 0:
+                m = re.search(r'(\d{2}(?:\.\d+)?)', str(it.get('sucsfbidMthdNm', '')))
+                lr = float(m.group(1)) if m else 88.0
+            vals = (pd.to_numeric(bi.get(k), errors='coerce') for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm'))
+            aval = sum(float(v) for v in vals if pd.notna(v) and v > 0)
+            inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
+            rows.append({'구분': bt, '공고번호': bno, '공고명': str(it.get('bidNtceNm', '')), '수요기관': inst, '업종제한': ', '.join(sorted(lic_map.get(bno, set())))[:150] or '확인 필요', '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2, '기초금액': amt, '하한율': float(lr), 'A값': aval, '마감일시': str(it.get('bidClseDt', '')), 'URL': str(it.get('bidNtceDtlUrl') or G2B_HOME), '상세내용': ''})
+    df = pd.DataFrame(rows)
+    if df.empty: return df
+    df['yw'] = df.apply(lambda x: 0 if '영월' in str(x['수요기관']) + str(x['지역']) + str(x['공고명']) else 1, axis=1)
+    return df.sort_values(['yw', '마감일시']).drop(columns=['yw']).reset_index(drop=True)
+
+def fmt_num(v):
+    try:
+        n = float(v)
+        return f'{int(round(n)):,}' if np.isfinite(n) else '0'
+    except Exception:
+        return '0'
+
+def render_today_table(df):
+    headers = [
+        '구분', '공고번호', '공고명', '수요기관', '업종제한',
+        '지역', '기초금액', '하한율', 'A값', '마감일시', '링크', '적격심사'
+    ]
+    ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
+    trs = []
+    if df is None or df.empty:
+        trs.append(f'<tr><td colspan="{len(headers)}" class="empty">오늘 진행 중인 입찰공고가 없습니다.</td></tr>')
+    else:
+        for _, r in df.iterrows():
+            amt = float(r.get('기초금액') or 0)
+            lr = float(r.get('하한율') or 88.0)
+            aval = float(r.get('A값') or 0)
+            bt = str(r.get('구분') or '')
+            bno = str(r.get('공고번호') or '')
+            title = str(r.get('공고명') or '')
+            inst = str(r.get('수요기관') or '')
+            lic = str(r.get('업종제한') or '')
+            reg = str(r.get('지역') or '')
+            due = str(r.get('마감일시') or '')
+            url = str(r.get('URL') or G2B_HOME)
+            btn = (
+                f'<button type="button" class="btn-qual" '
+                f'data-bno="{escape(bno)}" '
+                f'data-type="{escape(bt)}" '
+                f'data-title="{escape(title)}" '
+                f'data-inst="{escape(inst)}" '
+                f'data-lic="{escape(lic)}" '
+                f'data-region="{escape(reg)}" '
+                f'data-base="{amt:.0f}" '
+                f'data-low="{lr:.3f}" '
+                f'data-a="{aval:.0f}" '
+                f'onclick="openQualModal(this)">적격심사</button>'
+            )
+            cells = [
+                f'<td>{escape(bt)}</td>',
+                f'<td>{escape(bno)}</td>',
+                f'<td class="title">{escape(title)}</td>',
+                f'<td>{escape(inst)}</td>',
+                f'<td>{escape(lic)}</td>',
+                f'<td>{escape(reg)}</td>',
+                f'<td class="num">{fmt_num(amt)}</td>',
+                f'<td class="num">{lr:.2f}%</td>',
+                f'<td class="num">{fmt_num(aval)}</td>',
+                f'<td>{escape(due)}</td>',
+                f'<td><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
+                f'<td class="action-cell">{btn}</td>',
+            ]
+            trs.append('<tr>' + ''.join(cells) + '</tr>')
+    return (
+        '<table id="todayBidTable" class="bid-table">'
+        f'<thead><tr>{ths}</tr></thead>'
+        f'<tbody>{"".join(trs)}</tbody>'
+        '</table>'
+    )
+
+QUAL_MODAL_ASSET = """
+<style>
+.btn-qual{background:#1d4ed8;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn-qual:hover{background:#1e40af}
+.qual-backdrop{display:none;position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;align-items:center;justify-content:center;padding:16px}
+.qual-backdrop.open{display:flex}
+.qual-modal{background:#fff;color:#0f172a;width:100%;max-width:620px;border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.28);overflow:hidden;font-family:system-ui,-apple-system,sans-serif}
+.qual-head{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:#0f172a;color:#fff}
+.qual-head h3{margin:0;font-size:16px}
+.qual-close{background:transparent;border:none;color:#cbd5e1;font-size:22px;cursor:pointer;line-height:1}
+.qual-body{padding:18px;display:grid;gap:14px;max-height:80vh;overflow-y:auto}
+.qual-meta{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;font-size:13px;line-height:1.55}
+.qual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.qual-field label{display:block;font-size:12px;color:#475569;margin-bottom:4px;font-weight:600}
+.qual-field input,.qual-field select{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px}
+.qual-verdict{padding:14px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc}
+.qual-verdict.pass{background:#ecfdf5;border-color:#10b981;color:#065f46}
+.qual-verdict.warn{background:#fffbeb;border-color:#f59e0b;color:#92400e}
+.qual-verdict.fail{background:#fef2f2;border-color:#ef4444;color:#991b1b}
+.qual-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.qual-metric{background:rgba(255,255,255,.85);border-radius:6px;padding:8px;font-size:12px}
+.qual-metric strong{display:block;font-size:15px;margin-top:2px}
+.qual-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid #e2e8f0;background:#f8fafc}
+.qual-btn{padding:8px 14px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-size:13px;font-weight:600}
+.qual-btn.primary{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+</style>
+<div id="qualModalBackdrop" class="qual-backdrop" onclick="if(event.target===this)closeQualModal()">
+  <div class="qual-modal" role="dialog" aria-modal="true" aria-labelledby="qualModalTitle">
+    <div class="qual-head">
+      <h3 id="qualModalTitle">적격심사 자동 판정</h3>
+      <button type="button" class="qual-close" onclick="closeQualModal()" aria-label="닫기">&times;</button>
+    </div>
+    <div class="qual-body">
+      <div id="qualMeta" class="qual-meta"></div>
+      <div class="qual-grid">
+        <div class="qual-field">
+          <label for="qualAssessRate">예정가격 사정율 (%)</label>
+          <input type="number" id="qualAssessRate" step="0.01" value="99.80" oninput="syncBidFromRate()">
+        </div>
+        <div class="qual-field">
+          <label for="qualBidAmt">투찰금액 (원)</label>
+          <input type="number" id="qualBidAmt" step="1000" oninput="syncRateFromBid()">
+        </div>
+        <div class="qual-field">
+          <label for="qualPerfScore">수행능력·경영상태 점수 (환산)</label>
+          <input type="number" id="qualPerfScore" step="0.5" min="0" max="60" value="42.0" oninput="runQualJudge()">
+        </div>
+        <div class="qual-field">
+          <label for="qualRegionBonus">지역업체 참여 가점</label>
+          <select id="qualRegionBonus" onchange="runQualJudge()">
+            <option value="auto">공고 지역 자동 반영</option>
+            <option value="3">강원/영월 단독·주관 (+3.0)</option>
+            <option value="1.5">공동수급 참여 (+1.5)</option>
+            <option value="0">가점 없음 (0.0)</option>
+          </select>
+        </div>
+      </div>
+      <div id="qualVerdict" class="qual-verdict"></div>
+    </div>
+    <div class="qual-foot">
+      <button type="button" class="qual-btn" onclick="applyLowLimitBid()">하한율 투찰금액 적용</button>
+      <button type="button" class="qual-btn primary" onclick="closeQualModal()">확인</button>
+    </div>
+  </div>
+</div>
+<script>
+let QUAL_CTX = null;
+const fmtKRW = n => Math.round(Number(n || 0)).toLocaleString('ko-KR') + '원';
+
+function openQualModal(btn) {
+  QUAL_CTX = {
+    bno: btn.dataset.bno || '',
+    type: btn.dataset.type || '',
+    title: btn.dataset.title || '',
+    inst: btn.dataset.inst || '',
+    lic: btn.dataset.lic || '',
+    region: btn.dataset.region || '',
+    base: Number(btn.dataset.base || 0),
+    lowRate: Number(btn.dataset.low || 88),
+    aVal: Number(btn.dataset.a || 0)
+  };
+  document.getElementById('qualMeta').innerHTML =
+    `<div><strong>[${QUAL_CTX.type}] ${QUAL_CTX.bno}</strong> · ${QUAL_CTX.title}</div>` +
+    `<div>기관: ${QUAL_CTX.inst} | 지역: ${QUAL_CTX.region} | 업종: ${QUAL_CTX.lic}</div>` +
+    `<div>기초금액: <strong>${fmtKRW(QUAL_CTX.base)}</strong> | 낙찰하한율: <strong>${QUAL_CTX.lowRate.toFixed(2)}%</strong> | A값: <strong>${fmtKRW(QUAL_CTX.aVal)}</strong></div>`;
+  document.getElementById('qualAssessRate').value = '99.80';
+  applyLowLimitBid();
+  document.getElementById('qualModalBackdrop').classList.add('open');
+}
+
+function closeQualModal() {
+  document.getElementById('qualModalBackdrop').classList.remove('open');
+}
+
+function calcEstPrice() {
+  const rate = Number(document.getElementById('qualAssessRate').value || 100) / 100;
+  const base = QUAL_CTX ? QUAL_CTX.base : 0;
+  const aVal = QUAL_CTX ? QUAL_CTX.aVal : 0;
+  if (aVal > 0 && base > aVal) {
+    return aVal + (base - aVal) * rate;
+  }
+  return base * rate;
+}
+
+function applyLowLimitBid() {
+  if (!QUAL_CTX) return;
+  const est = calcEstPrice();
+  const aVal = QUAL_CTX.aVal;
+  const lr = QUAL_CTX.lowRate / 100;
+  const bid = (aVal > 0 && est > aVal) ? (aVal + (est - aVal) * lr) : (est * lr);
+  document.getElementById('qualBidAmt').value = Math.round(bid);
+  runQualJudge();
+}
+
+function syncBidFromRate() { applyLowLimitBid(); }
+
+function syncRateFromBid() {
+  const est = calcEstPrice();
+  const bid = Number(document.getElementById('qualBidAmt').value || 0);
+  if (est > 0 && bid > 0) {
+    const rate = (bid / est) * 100;
+    if (rate > 50 && rate < 120) {
+      QUAL_CTX.lowRate = Number(rate.toFixed(3));
+    }
+  }
+  runQualJudge();
+}
+
+function runQualJudge() {
+  if (!QUAL_CTX) return;
+  const est = calcEstPrice();
+  const bid = Number(document.getElementById('qualBidAmt').value || 0);
+  const perf = Number(document.getElementById('qualPerfScore').value || 0);
+  const rMode = document.getElementById('qualRegionBonus').value;
+  let rBonus = 0;
+  if (rMode === 'auto') {
+    if (QUAL_CTX.region.includes('영월')) rBonus = 3.0;
+    else if (QUAL_CTX.region.includes('강원')) rBonus = 1.5;
+  } else {
+    rBonus = Number(rMode);
+  }
+  const bidRate = est > 0 ? (bid / est) * 100 : 0;
+  const cutoff = QUAL_CTX.type === '공사' ? 95.0 : 85.0;
+  const priceScore = Math.max(0, Math.min(45, 35 + (bidRate - QUAL_CTX.lowRate) * 2.5));
+  const total = Math.min(100, priceScore + perf + rBonus);
+
+  let cls = 'pass', label = '적격 통과 유력';
+  if (bidRate < QUAL_CTX.lowRate - 0.05) {
+    cls = 'fail'; label = '하한율 미달 (자동 탈락 주의)';
+  } else if (total < cutoff) {
+    cls = 'warn'; label = `기준점(${cutoff.toFixed(1)}점) 미달 가능성`;
+  }
+
+  const box = document.getElementById('qualVerdict');
+  box.className = `qual-verdict ${cls}`;
+  box.innerHTML =
+    `<div><strong>자동 판정: ${label}</strong> (예정가격 환산 ${fmtKRW(est)})</div>` +
+    `<div class="qual-metrics">` +
+      `<div class="qual-metric">투찰률(대비 예가)<strong>${bidRate.toFixed(2)}%</strong></div>` +
+      `<div class="qual-metric">지역가점 반영<strong>+${rBonus.toFixed(1)}점</strong></div>` +
+      `<div class="qual-metric">예상 총점<strong>${total.toFixed(1)}점</strong></div>` +
+    `</div>`;
+}
+</script>
+"""
+
+def build_html(today_df):
+    table_html = render_today_table(today_df)
+    return f"""<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>강원 입찰공고 현황</title>
+<style>
+body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;color:#0f172a;background:#f8fafc}}
+.bid-table{{width:100%;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+.bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:8px 10px;font-size:13px;vertical-align:middle}}
+.bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:nowrap}}
+.bid-table td.num{{text-align:right;white-space:nowrap}}
+.bid-table td.action-cell{{text-align:center;white-space:nowrap}}
+.bid-table td.empty{{text-align:center;padding:24px;color:#64748b}}
+</style>
+</head>
+<body>
+<h2>오늘의 입찰공고</h2>
+{table_html}
+{QUAL_MODAL_ASSET}
+</body>
+</html>
+"""
+
+def main():
+    df = fetch_notices()
+    html = build_html(df)
+    with open('index.html', 'w', encoding='utf-8') as f:
+        f.write(html)
+    print('Wrote index.html', flush=True)
+
+if __name__ == '__main__':
+    main()
