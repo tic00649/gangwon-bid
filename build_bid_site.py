@@ -1,6 +1,6 @@
 import os, re, json, time, requests, numpy as np, pandas as pd
 import xml.etree.ElementTree as ET
-from html import unescape
+from html import unescape, escape
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlencode
 
@@ -73,12 +73,25 @@ def title_match(title, bt):
     if bt in ('용역', '국방') and '전기안전관리' in t and '대행' in t: return True
     return any(k in t for k in KW_MAP.get(bt, KEYWORDS))
 
+def is_sidam(item):
+    """전자시담·수의시담 공고: 제목이나 입찰·계약 방식에 '시담'이 있으면 제외"""
+    keys = ('bidNtceNm', 'bidMethdNm', 'cntrctCnclsMthdNm', 'sucsfbidMthdNm', 'cntrwkNm', 'bidNm', 'pblancNm', 'reprsntPrdlstNm', 'bidStle', 'cntrctMth', 'bidMth')
+    return any('시담' in str(item.get(k) or '') for k in keys)
+
+LICENSES = ('전기공사업', '기계설비', '기계가스설비')
+
+def work_match(title, bt, lic):
+    """공사는 업종제한이 전기공사·기계설비인 것만. 업종 정보가 없으면 제목으로 판단."""
+    if bt == '공사' and lic:
+        return any(k in ' '.join(lic).replace(' ', '') for k in LICENSES)
+    return title_match(title, bt)
+
 def region_label(regs):
     """제한 없음 -> 전국, 강원 전체/영월 -> 해당 지역, 그 외 -> None(제외)"""
     regs = [x.strip() for x in regs if x and x.strip()]
     if not regs or any('전국' in x or '제한없음' in x.replace(' ', '') for x in regs): return '전국'
     keep = [x for x in regs if '영월' in x or x in ('강원', '강원도', '강원특별자치도')]
-    return ', '.join(sorted(set(keep))) or None
+    return ', '.join(sorted({' '.join(x.split()[:2]) for x in keep})) or None
 
 def is_gw(txt):
     if any(b in txt for b in BAD_RGNS): return False
@@ -106,6 +119,11 @@ def fetch_notices():
         for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
             bno, rnm = str(r.get('bidNtceNo') or ''), str(r.get('prtcptPsblRgnNm') or '')
             if bno and rnm: rgn_map.setdefault(bno, set()).add(rnm)
+    lic_map = {}
+    for s, e in get_ranges(21):
+        for r in call_api(f'{URL_B}/getBidPblancListInfoLicenseLimit02', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
+            names = [str(r.get(k) or '') for k in ('lcnsLmtNm', 'permsnIndstrytyList')]
+            lic_map.setdefault(str(r.get('bidNtceNo', '')), set()).update(n for n in names if n)
     rows, seen = list(), set()
     for bt, suffix in (('공사', 'Cnstwk'), ('용역', 'Servc'), ('물품', 'Thng')):
         found, basis = list(), {}
@@ -113,8 +131,9 @@ def fetch_notices():
             q = {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}
             for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}02', q, 30):
                 bno, title = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', ''))
-                if not bno or bno in seen or '소방' in title or '산업안전' in title or not title_match(title, bt) or not is_open(it.get('bidClseDt')): continue
+                if not bno or bno in seen or '소방' in title or '산업안전' in title or not work_match(title, bt, lic_map.get(bno)) or not is_open(it.get('bidClseDt')): continue
                 diag(f'{bt} 검색어·마감 통과', 1)
+                if is_sidam(it): diag('시담 제외', 1); continue
                 region = region_label(rgn_map.get(bno, set()))
                 if region is None: diag(f'{bt} 지역제한 제외', 1); continue
                 if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
@@ -123,6 +142,12 @@ def fetch_notices():
                 basis[str(b.get('bidNtceNo', ''))] = b
         for it, region in found:
             bno = str(it.get('bidNtceNo', ''))
+            if region in ('전국', '확인필요'):
+                FAILED.discard(rgn_op)
+                again = {str(r.get('prtcptPsblRgnNm') or '') for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '2', 'bidNtceNo': bno}, 2) if str(r.get('bidNtceNo', bno)) == bno} - {''}
+                region = '확인필요' if rgn_op in FAILED else region_label(again)
+                if region is None:
+                    diag('재조회로 지역제한 제외', 1); continue
             bi = basis.get(bno, {})
             br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
             amt = float(br) if (pd.notna(br) and br > 0) else (round(float(pr) * 1.1) if (pd.notna(pr) and pr > 0) else 0.0)
@@ -133,7 +158,7 @@ def fetch_notices():
             vals = (pd.to_numeric(bi.get(k), errors='coerce') for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm'))
             aval = sum(float(v) for v in vals if pd.notna(v) and v > 0)
             inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-            rows.append({'구분': bt, '공고번호': bno, '공고명': str(it.get('bidNtceNm', '')), '수요기관': inst, '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2, '기초금액': amt, '하한율': float(lr), 'A값': aval, '마감일시': str(it.get('bidClseDt', '')), 'URL': str(it.get('bidNtceDtlUrl') or G2B_HOME), '상세내용': ''})
+            rows.append({'구분': bt, '공고번호': bno, '공고명': str(it.get('bidNtceNm', '')), '수요기관': inst, '업종제한': ', '.join(sorted(lic_map.get(bno, set())))[:150] or '확인 필요', '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2, '기초금액': amt, '하한율': float(lr), 'A값': aval, '마감일시': str(it.get('bidClseDt', '')), 'URL': str(it.get('bidNtceDtlUrl') or G2B_HOME), '상세내용': ''})
     rows.extend(fetch_d2b())
     df = pd.DataFrame(rows)
     print('Notices:', len(df), flush=True)
@@ -197,8 +222,10 @@ def d2b_region(info, url):
         diag('D2B 페이지 판독 성공' if region else 'D2B 페이지 판독 실패', 1)
         if region is None:
             text = ' '.join(re.sub(r'(?s)<(script|style)[^>]*>.*?</\1>|<[^>]+>', ' ', r.text).split())
-            i = text.find('제한지역')
-            diag('D2B 판독 실패 예시', 0, f'길이 {len(text)} | ' + text[max(i, 0):][:170])
+            key = re.search(r'anmt_numb=(\w+)', url)
+            name = 'D2B 판독 실패 ' + (key.group(1) if key else '')
+            body = text[max(text.find('일반정보'), 0):].split('문의처')[0]  # 담당자 연락처는 저장하지 않음
+            DIAG[name] = {'항목': name, '건수': len(text), '오류': body[:3000]}
         return region
     except Exception as ex:
         print('D2B page fail', type(ex).__name__, flush=True)
@@ -223,6 +250,7 @@ def fetch_d2b():
             clse = first(d, 'biddocPresentnClosDt', 'prqudoPresentnClosDt') or next((v for k, v in d.items() if 'closd' in k.lower() and v), '')
             if not bno or key in seen or '소방' in title or not title_match(title, '국방') or not is_open(clse): continue
             if '취소' in d.get('pblancSe', '') + d.get('progrsSttus', ''): continue
+            if is_sidam(d): diag('시담 제외', 1); continue
             seen.add(key)
             det = {}
             try:
@@ -231,10 +259,16 @@ def fetch_d2b():
                 if item is not None: det = {c.tag: (c.text or '').strip() for c in item}
             except Exception as ex:
                 print('D2B fail', det_op, type(ex).__name__, flush=True)
+            if is_sidam(det): diag('시담 제외', 1); continue
+            lic = det.get('lcnsLmttList', '')
+            if lic and not any(k in re.sub(r'\s', '', title) for k in ('전기안전관리', '자동제어', '계측제어')) and not work_match(title, '공사', {lic}):
+                diag('업종제한 제외(국방)', 1); continue
             url = d2b_link({**d, **{k: v for k, v in det.items() if v}}, 'Ntat' in op)
             region = d2b_region({**d, **det}, url)
             print('국방 지역', bno, title, '->', region or '확인 불가', flush=True)
-            if region == '제외': continue
+            if region == '제외':
+                DIAG['국방 지역제외 ' + bno] = {'항목': '국방 지역제외 ' + bno, '건수': 1, '오류': title}
+                continue
             if region is None:
                 UNKNOWN.append({'공고번호': bno, '공고명': title, '마감일시': clse, '바로가기': url or D2B_HOME})
                 continue
@@ -243,7 +277,7 @@ def fetch_d2b():
             br = pd.to_numeric(first(d, 'baseAmnt', 'bsicExpt') or first(det, 'baseAmnt', 'bsisPreparPc', 'budgetAmount') or d.get('budgetAmount'), errors='coerce')
             lr = pd.to_numeric(det.get('scsbidLwltRt'), errors='coerce')
             merged = {**d, **{k: v for k, v in det.items() if v}}
-            rows.append({'구분': '국방', '공고번호': bno, '공고명': title, '수요기관': first(merged, 'ornt', 'pblictInstt', 'orntNm') or '국방부', '지역': region, '범위': 2, '기초금액': float(round(br)) if pd.notna(br) and br > 0 else 0.0, '하한율': float(lr) if pd.notna(lr) and lr > 0 else 87.745, 'A값': 0.0, '마감일시': clse or '공고문참조', 'URL': d2b_link(merged, 'Ntat' in op), '상세내용': '\n'.join(f'{k}: {v}' for k, v in merged.items() if v)})
+            rows.append({'구분': '국방', '공고번호': bno, '공고명': title, '업종제한': det.get('lcnsLmttList') or '확인 필요', '수요기관': first(merged, 'ornt', 'pblictInstt', 'orntNm') or '국방부', '지역': region, '범위': 2, '기초금액': float(round(br)) if pd.notna(br) and br > 0 else 0.0, '하한율': float(lr) if pd.notna(lr) and lr > 0 else 87.745, 'A값': 0.0, '마감일시': clse or '공고문참조', 'URL': d2b_link(merged, 'Ntat' in op), '상세내용': '\n'.join(f'{k}: {v}' for k, v in merged.items() if v)})
     print('D2B:', len(rows), flush=True)
     return rows
 
@@ -312,6 +346,12 @@ def load_json(p, d):
         except Exception: pass
     return d
 
+def unknown_box():
+    if not UNKNOWN: return ''
+    trs = ''.join(el('tr', el('td', '국방') + el('td', u['공고번호']) + el('td', el('a', escape(u['공고명']), f"href='{escape(u['바로가기'])}' target='_blank' rel='noreferrer noopener'"), "style='text-align:left'") + el('td', u['마감일시']) + el('td', '공고문에서 확인', "style='color:#b45309;font-weight:bold'")) for u in sorted(UNKNOWN, key=lambda u: u['마감일시']))
+    head = el('tr', ''.join(el('th', h) for h in ('구분', '공고번호', '입찰공고명', '마감일시', '제한지역')))
+    return el('div', el('h3', f'국방 공고 · 제한지역 확인 필요 ({len(UNKNOWN)}건)', "style='margin-top:0'") + el('div', '참여 가능 여부가 확인되지 않은 공고입니다. 바로가기가 없는 공고는 공고번호로 검색하세요.', "style='margin-bottom:8px;font-size:13px'") + el('table', el('thead', head) + el('tbody', trs, "id='ub'")), "class='box'")
+
 def main():
     if not KEY: raise RuntimeError('G2B_SERVICE_KEY missing')
     df_n, df_o_new = fetch_notices(), fetch_openings()
@@ -326,7 +366,7 @@ def main():
     for _, r in df_n.iterrows():
         rec = t_r3 if r['범위'] == 3 else t_r2
         bv, av, lv, d1 = float(r['기초금액'] or 0), float(r['A값'] or 0), float(r['하한율'] or 88.0), is_d1(r['마감일시'])
-        item = {'구분': r['구분'], '공고번호': r['공고번호'], '공고명': ('[내일마감·최종가] ' + r['공고명']) if d1 else r['공고명'], '수요기관': r['수요기관'], '지역': r['지역'], '마감일시': r['마감일시'], '기초금액': bv, '하한율': lv, 'URL': r['URL'], 'D1': d1, '상세내용': r.get('상세내용', '')}
+        item = {'구분': r['구분'], '공고번호': r['공고번호'], '공고명': ('[내일마감·최종가] ' + r['공고명']) if d1 else r['공고명'], '수요기관': r['수요기관'], '업종제한': r['업종제한'], '지역': r['지역'], '마감일시': r['마감일시'], '기초금액': bv, '하한율': lv, 'URL': r['URL'], 'D1': d1, '상세내용': r.get('상세내용', '')}
         for i, (rv, _) in enumerate(rec, 1):
             rb = ((bv * rv / 100.0 - av) * lv / 100.0) + av
             item[f'{i}순위사정율'], item[f'{i}순위투찰가'] = rv, int(np.ceil(rb)) if (bv > 0 and pd.notna(rb)) else 0
@@ -367,7 +407,7 @@ def main():
         pd.DataFrame(list(DIAG.values()) or [{'항목': '기록 없음'}]).to_excel(w, sheet_name='진단', index=False)
         if UNKNOWN: pd.DataFrame(UNKNOWN).to_excel(w, sheet_name='국방_지역미확인', index=False)
         if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
-    trs = ''.join(list(el('tr', ''.join(list((el('td', r['구분']), el('td', r['공고번호']), el('td', el('a', r['공고명'], f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분'] == '국방' and not r['URL'] else el('a', r['공고명'], f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"), "style='text-align:left'"), el('td', r['수요기관']), el('td', r['지역']), el('td', r['마감일시'], "style='color:#dc2626;font-weight:bold'"), el('td', f"{int(r['기초금액']):,}원" if r['기초금액'] > 0 else '미공개'), el('td', f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가'] > 0 else '-', "style='background:#eff6ff;font-weight:bold;color:#1d4ed8'")))), "style='background:#fffbeb'" if '영월' in str(r['수요기관']) + str(r['지역']) + str(r['공고명']) else '') for _, r in df_c.iterrows())) or el('tr', el('td', '조건 일치 신규 공고가 없습니다.', "colspan='8' style='padding:24px'"))
+    trs = ''.join(list(el('tr', ''.join(list((el('td', r['구분']), el('td', r['공고번호']), el('td', el('a', r['공고명'], f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분'] == '국방' and not r['URL'] else el('a', r['공고명'], f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"), "style='text-align:left'"), el('td', r['수요기관']), el('td', escape(str(r['업종제한']))), el('td', r['지역']), el('td', r['마감일시'], "style='color:#dc2626;font-weight:bold'"), el('td', f"{int(r['기초금액']):,}원" if r['기초금액'] > 0 else '미공개'), el('td', f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가'] > 0 else '-', "style='background:#eff6ff;font-weight:bold;color:#1d4ed8'")))), "style='background:#fffbeb'" if '영월' in str(r['수요기관']) + str(r['지역']) + str(r['공고명']) else '') for _, r in df_c.iterrows())) or el('tr', el('td', '조건 일치 신규 공고가 없습니다.', "colspan='9' style='padding:24px'"))
     otrs = ''.join(list(el('tr', ''.join(list((el('td', r['개찰일시']), el('td', r['구분']), el('td', r['공고명'], "style='text-align:left'"), el('td', r['수요기관']), el('td', f"{int(r['기초금액']):,}원"), el('td', f"{int(r['개찰예정가격']):,}원"), el('td', f"{r['사정율']:.4f}%", "style='font-weight:bold'"), el('td', r.get('추천내역', '-'), "style='color:#1d4ed8;font-weight:bold'"), el('td', r.get('적중결과', '-'), "style='font-weight:bold;color:#b45309'")))), "style='background:#fef9c3'" if str(r.get('적중결과', '')).startswith('★') else ("style='background:#e0f2fe'" if str(r.get('적중결과', '')).startswith('◎') else '')) for _, r in df_o.head(25).iterrows())) or el('tr', el('td', '개찰 데이터 없음', "colspan='9' style='padding:20px'"))
     top1_r = t_all[0][0] if t_all else 100.22
     avg_s, med_s = (f"{df_o['사정율'].mean():.4f}%" if not df_o.empty else '-'), (f"{df_o['사정율'].median():.4f}%" if not df_o.empty else '-')
@@ -377,12 +417,12 @@ def main():
     top_b = el('div', el('div', el('h2', '강원도 입찰 모닝 브리핑 홈페이지', "style='margin:0 0 6px'") + el('div', f"지역: 전국(제한 없음) · 강원특별자치도 · 영월군 | 갱신: {NOW.strftime('%Y-%m-%d %H:%M (KST)')}", "style='font-size:13px;color:#cbd5e1'")) + el('a', '엑셀 다운로드', "class='btn' href='./latest_bid_report.xlsx' download"), "class='top'")
     cards = el('div', el('div', '마감 전 신규 공고' + el('h3', f'{len(df_c)}건'), "class='card'") + el('div', '1순위 추천 사정율' + el('h3', f'{top1_r:.4f}%'), "class='card' style='border-left-color:#059669'") + el('div', '강원 개찰 평균 / 중앙' + el('h3', f'{avg_s} / {med_s}'), "class='card' style='border-left-color:#d97706'") + el('div', '개찰 표본 / 추천 적중' + el('h3', f'{len(df_o)}건 / {hit_cnt}건 적중'), "class='card' style='border-left-color:#7c3aed'"), "class='cards'")
     tools = el('input', '', "id='q' placeholder='공고명·기관·공고번호 검색' oninput='flt()' style='padding:8px;width:260px;max-width:100%'").replace('</input>', '') + el('label', el('input', '', "type='checkbox' id='mil' onchange='flt()'").replace('</input>', '') + ' 국방 공고만 보기', "style='margin-left:12px'")
-    box1 = el('div', el('h3', '오늘의 입찰공고 및 추천 투찰금액 (영월군 우선 · 마감임박순)', "style='margin-top:0'") + el('div', tools, "style='margin-bottom:10px'") + el('table', el('thead', el('tr', ''.join(list(el('th', h) for h in ('구분', '공고번호', '입찰공고명', '수요기관', '참가지역', '마감일시', '기초금액', '1순위 추천투찰가'))))) + el('tbody', trs, "id='nb'")), "class='box'")
+    box1 = el('div', el('h3', '오늘의 입찰공고 및 추천 투찰금액 (영월군 우선 · 마감임박순)', "style='margin-top:0'") + el('div', tools, "style='margin-bottom:10px'") + el('table', el('thead', el('tr', ''.join(list(el('th', h) for h in ('구분', '공고번호', '입찰공고명', '수요기관', '업종제한', '참가지역', '마감일시', '기초금액', '1순위 추천투찰가'))))) + el('tbody', trs, "id='nb'")), "class='box'")
     box2 = el('div', el('h3', '최근 강원도 개찰예정가격(개찰가) 이력 및 추천 적중 현황 (최신 25건)', "style='margin-top:0'") + el('table', el('thead', el('tr', ''.join(list(el('th', h) for h in ('개찰일시', '구분', '입찰공고명', '수요기관', '기초금액', '개찰예정가격', '사정율', '추천 투찰가(사정율)', '추천 적중여부'))))) + el('tbody', otrs)), "class='box'")
     d2b_dict = {str(r['공고번호']): {'title': str(r['공고명']), 'inst': str(r['수요기관']), 'clse': str(r['마감일시']), 'amt': f"{int(r['기초금액']):,}원" if r['기초금액'] > 0 else '미공개', 'det': str(r.get('상세내용', ''))} for _, r in df_c.iterrows() if r['구분'] == '국방'}
     modal = f"{lt}div id='d2bModal' style='display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:9999;justify-content:center;align-items:center'{gt}{lt}div style='background:#fff;width:92%;max-width:760px;max-height:85vh;border-radius:12px;padding:22px;overflow-y:auto'{gt}{lt}div style='display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1e3a8a;padding-bottom:10px;margin-bottom:14px'{gt}{lt}h3 id='mTitle' style='margin:0;color:#1e3a8a'{gt}{lt}/h3{gt}{lt}button onclick=\"document.getElementById('d2bModal').style.display='none'\" style='background:#ef4444;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:bold'{gt}닫기 ✕{lt}/button{gt}{lt}/div{gt}{lt}div id='mMeta' style='background:#f8fafc;padding:12px;border-radius:8px;margin-bottom:12px;font-size:13px'{gt}{lt}/div{gt}{lt}div style='margin-bottom:14px'{gt}{lt}a id='mLink' href='{D2B_HOME}' target='_blank' rel='noreferrer noopener' style='display:inline-block;background:#1d4ed8;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px'{gt}국방전자조달(D2B) 이동 (공고번호 자동복사) ↗{lt}/a{gt}{lt}/div{gt}{lt}pre id='mBody' style='background:#f1f5f9;padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:360px;overflow-y:auto'{gt}{lt}/pre{gt}{lt}/div{gt}{lt}/div{gt}"
     js = f"{lt}script{gt}const D2B_DATA={json.dumps(d2b_dict, ensure_ascii=False)};function openD2B(b){{const d=D2B_DATA[b];if(!d)return;document.getElementById('mTitle').innerText='['+b+'] '+d.title;document.getElementById('mMeta').innerHTML='발주기관: '+d.inst+' | 기초금액: '+d.amt+' | 마감일시: '+d.clse;document.getElementById('mLink').onclick=function(){{navigator.clipboard.writeText(b);alert('공고번호 ['+b+'] 복사 완료! 국방전자조달 검색창에 Ctrl+V 하세요.');}};document.getElementById('mBody').innerText=d.det||'상세 내용은 국방전자조달 이동 버튼을 눌러 확인하세요.';document.getElementById('d2bModal').style.display='flex';}}{lt}/script{gt}"
-    html = f"{lt}!DOCTYPE html{gt}" + el('html', head + el('body', el('div', top_b + cards + box1 + box2, "class='wrap'") + modal + js + el('script', "function flt(){const q=document.getElementById('q').value.trim().toLowerCase(),m=document.getElementById('mil').checked;document.querySelectorAll('#nb tr').forEach(t=>{const c=t.cells[0].textContent;t.style.display=(t.textContent.toLowerCase().includes(q)&&(!m||c==='국방'))?'':'none'})}")), "lang='ko'")
+    html = f"{lt}!DOCTYPE html{gt}" + el('html', head + el('body', el('div', top_b + cards + box1 + unknown_box() + box2, "class='wrap'") + modal + js + el('script', "function flt(){const q=document.getElementById('q').value.trim().toLowerCase(),m=document.getElementById('mil').checked;document.querySelectorAll('#nb tr,#ub tr').forEach(t=>{const c=t.cells[0].textContent;t.style.display=(t.textContent.toLowerCase().includes(q)&&(!m||c==='국방'))?'':'none'})}")), "lang='ko'")
     with open('index.html', 'w', encoding='utf-8') as f: f.write(html)
     print('SUCCESS', flush=True)
 
