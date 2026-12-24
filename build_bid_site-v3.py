@@ -126,8 +126,8 @@ def call_api(url, params, max_pages=10):
     return out
 
 def title_match(title, bt):
-    t = re.sub(r'\s+', '', title)
-    if bt in ('용역', '국방') and '전기안전관리' in t and '대행' in t: return True
+    t = re.sub(r'[\W_]+', '', title)
+    if bt in ('용역', '국방') and '전기안전관리' in t: return True
     return any(k in t for k in KW_MAP.get(bt, KEYWORDS))
 
 def is_sidam(item):
@@ -323,7 +323,11 @@ def render_today_table(df, recommendations=None):
 def render_opening_results(results):
     headers = ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '개찰예정가격', '실제 사정율', '추천 내역', '적중 결과')
     rows = []
-    for item in results[:30]:
+    first_rank_hits = [
+        item for item in results
+        if '1순위' in str(item.get('적중결과') or '') and '적중' in str(item.get('적중결과') or '')
+    ]
+    for item in first_rank_hits[:30]:
         cells = (
             item.get('개찰일시', ''),
             item.get('구분', ''),
@@ -337,7 +341,7 @@ def render_opening_results(results):
         )
         rows.append('<tr>' + ''.join(f'<td>{escape(str(value or "-"))}</td>' for value in cells) + '</tr>')
     if not rows:
-        rows.append(f'<tr><td colspan="{len(headers)}" class="empty">개찰 결과가 없습니다.</td></tr>')
+        rows.append(f'<tr><td colspan="{len(headers)}" class="empty">1순위 적중 결과가 없습니다.</td></tr>')
     ths = ''.join(f'<th>{escape(header)}</th>' for header in headers)
     return (
         '<div class="table-scroll"><table class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
