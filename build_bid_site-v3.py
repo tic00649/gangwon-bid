@@ -34,6 +34,7 @@ def get_ranges(days):
 
 FAILED = set()
 DIAG = dict()
+API_BLOCKED = False
 
 def diag(name, count=0, note=''):
     d = DIAG.setdefault(name, {'항목': name, '건수': 0, '오류': ''})
@@ -41,6 +42,9 @@ def diag(name, count=0, note=''):
     if note and not d['오류']: d['오류'] = note.replace(KEY or ' ', '***')[:200]
 
 def call_api(url, params, max_pages=10):
+    global API_BLOCKED
+    if API_BLOCKED:
+        return []
     out, op = list(), url.split('/')[-1]
     for p in range(1, max_pages + 1):
         succeeded = False
@@ -52,9 +56,14 @@ def call_api(url, params, max_pages=10):
                 if r.status_code != 200:
                     last_error = f'HTTP {r.status_code}'
                     print('HTTP error', op, r.status_code, flush=True)
+                    if r.status_code == 429:
+                        API_BLOCKED = True
+                        diag(op, 0, 'HTTP 429: 요청 제한')
+                        FAILED.add(op)
+                        break
                     if attempt < 3:
                         retry_after = int(r.headers.get('Retry-After', '0') or 0)
-                        time.sleep(max(retry_after, 30 if r.status_code == 429 else attempt * 2))
+                        time.sleep(max(retry_after, attempt * 2))
                         continue
                     diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
                     FAILED.add(op)
@@ -107,6 +116,7 @@ def call_api(url, params, max_pages=10):
                 print('API fail', op, last_error, flush=True)
                 diag(op, 0, last_error)
                 FAILED.add(op)
+                API_BLOCKED = True
         if stop_paging:
             break
         if not succeeded and last_error:
@@ -463,8 +473,8 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;color:#0f172a;b
 
 def main():
     df = fetch_notices()
-    if df.empty and FAILED:
-        raise RuntimeError('나라장터 API 수집 실패로 index.html을 덮어쓰지 않고 기존 페이지를 보존합니다.')
+    if FAILED:
+        raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
     html = build_html(df)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
