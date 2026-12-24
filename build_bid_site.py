@@ -131,6 +131,19 @@ def fetch_notices():
                             if clse == '공고문참조':
                                 dc = next(((c.text or '').strip() for c in droot.iter() if ('ClosDt' in c.tag or 'closDt' in c.tag or 'ClosDe' in c.tag) and (c.text or '').strip()), '')
                                 dn = re.sub(r'[^0-9]', '', dc)
+                                 if len(dn) >= 12: clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]} {dn[8:10]}:{dn[10:12]}'
+                                elif len(dn) >= 8: clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]}'
+                    except Exception: pass
+                    if any(b in det_txt for b in BAD_RGNS): continue
+                    seen.add(bno)
+                    br = pd.to_numeric(d.get('baseAmnt') or d.get('bsicExpt') or d.get('budgetAmount'), errors='coerce')
+                    rows.append({'구분': '국방', '공고번호': bno, '공고명': title, '수요기관': inst, '지역': '강원' if any(g in det_txt for g in gw_chk) else '전국', '범위': 2, '기초금액': float(round(float(br))) if (pd.notna(br) and br > 0) else 0.0, '하한율': 87.745, 'A값': 0.0, '마감일시': clse, 'URL': D2B_HOME, '상세내용': det_full})
+        except Exception: pass
+    df = pd.DataFrame(rows)
+    print('Notices:', len(df), flush=True)
+    if df.empty: return df
+    df['yw'] = df.apply(lambda x: 0 if '영월' in str(x.get('수요기관', '')) + str(x.get('지역', '')) + str(x.get('공고명', '')) else 1, axis=1)
+    return df.sort_values(list(('yw', '마감일시'))).drop(columns=list(('yw',))).reset_index(drop=True)
 def fetch_openings():
     b_map = {}
     for s, e in get_ranges(60):
@@ -254,3 +267,17 @@ def main():
     top1_r = t_all[0][0] if t_all else 100.22
     avg_s, med_s = (f"{df_o['사정율'].mean():.4f}%" if not df_o.empty else '-'), (f"{df_o['사정율'].median():.4f}%" if not df_o.empty else '-')
     lt, gt = chr(60), chr(62) 
+ css = "body{font-family:'Malgun Gothic',sans-serif;background:#f1f5f9;margin:0;padding:16px;color:#1e293b}.wrap{max-width:1360px;margin:auto}.top{background:#1e3a8a;color:#fff;padding:20px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}.btn{background:#10b981;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:16px 0}.card{background:#fff;padding:16px;border-radius:10px;border-left:4px solid #2563eb}.box{background:#fff;padding:18px;border-radius:10px;margin-bottom:18px;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;text-align:center}th,td{padding:9px;border-bottom:1px solid #e2e8f0}th{background:#f8fafc}"
+    head = el('head', el('meta', '', "charset='UTF-8'") + el('meta', '', "name='viewport' content='width=device-width,initial-scale=1'") + el('title', '강원도 입찰 모닝 브리핑') + el('style', css))
+    top_b = el('div', el('div', el('h2', '강원도 입찰 모닝 브리핑 홈페이지', "style='margin:0 0 6px'") + el('div', f"지역: 강원특별자치도(영월 우선) & 국방 | 갱신: {NOW.strftime('%Y-%m-%d %H:%M (KST)')}", "style='font-size:13px;color:#cbd5e1'")) + el('a', '엑셀 다운로드', "class='btn' href='./latest_bid_report.xlsx' download"), "class='top'")
+    cards = el('div', el('div', '마감 전 신규 공고' + el('h3', f'{len(df_c)}건'), "class='card'") + el('div', '1순위 추천 사정율' + el('h3', f'{top1_r:.4f}%'), "class='card' style='border-left-color:#059669'") + el('div', '강원 개찰 평균 / 중앙' + el('h3', f'{avg_s} / {med_s}'), "class='card' style='border-left-color:#d97706'") + el('div', '개찰 표본 / 추천 적중' + el('h3', f'{len(df_o)}건 / {hit_cnt}건 적중'), "class='card' style='border-left-color:#7c3aed'"), "class='cards'")
+    box1 = el('div', el('h3', '오늘의 입찰공고 및 추천 투찰금액 (영월군 우선 · 마감임박순)', "style='margin-top:0'") + el('table', el('thead', el('tr', ''.join(list(el('th', h) for h in ('구분', '공고번호', '입찰공고명', '수요기관', '참가지역', '마감일시', '기초금액', '1순위 추천투찰가'))))) + el('tbody', trs)), "class='box'")
+    box2 = el('div', el('h3', '최근 강원도 개찰예정가격(개찰가) 이력 및 추천 적중 현황 (최신 25건)', "style='margin-top:0'") + el('table', el('thead', el('tr', ''.join(list(el('th', h) for h in ('개찰일시', '구분', '입찰공고명', '수요기관', '기초금액', '개찰예정가격', '사정율', '추천 투찰가(사정율)', '추천 적중여부'))))) + el('tbody', otrs)), "class='box'")
+    d2b_dict = {str(r['공고번호']): {'title': str(r['공고명']), 'inst': str(r['수요기관']), 'clse': str(r['마감일시']), 'amt': f"{int(r['기초금액']):,}원" if r['기초금액'] > 0 else '미공개', 'det': str(r.get('상세내용', ''))} for _, r in df_c.iterrows() if r['구분'] == '국방'}
+    modal = f"{lt}div id='d2bModal' style='display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:9999;justify-content:center;align-items:center'{gt}{lt}div style='background:#fff;width:92%;max-width:760px;max-height:85vh;border-radius:12px;padding:22px;overflow-y:auto'{gt}{lt}div style='display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1e3a8a;padding-bottom:10px;margin-bottom:14px'{gt}{lt}h3 id='mTitle' style='margin:0;color:#1e3a8a'{gt}{lt}/h3{gt}{lt}button onclick=\"document.getElementById('d2bModal').style.display='none'\" style='background:#ef4444;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:bold'{gt}닫기 ✕{lt}/button{gt}{lt}/div{gt}{lt}div id='mMeta' style='background:#f8fafc;padding:12px;border-radius:8px;margin-bottom:12px;font-size:13px'{gt}{lt}/div{gt}{lt}div style='margin-bottom:14px'{gt}{lt}a id='mLink' href='{D2B_HOME}' target='_blank' rel='noreferrer noopener' style='display:inline-block;background:#1d4ed8;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px'{gt}국방전자조달(D2B) 이동 (공고번호 자동복사) ↗{lt}/a{gt}{lt}/div{gt}{lt}pre id='mBody' style='background:#f1f5f9;padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:360px;overflow-y:auto'{gt}{lt}/pre{gt}{lt}/div{gt}{lt}/div{gt}"
+    js = f"{lt}script{gt}const D2B_DATA={json.dumps(d2b_dict, ensure_ascii=False)};function openD2B(b){{const d=D2B_DATA[b];if(!d)return;document.getElementById('mTitle').innerText='['+b+'] '+d.title;document.getElementById('mMeta').innerHTML='발주기관: '+d.inst+' | 기초금액: '+d.amt+' | 마감일시: '+d.clse;document.getElementById('mLink').onclick=function(){{navigator.clipboard.writeText(b);alert('공고번호 ['+b+'] 복사 완료! 국방전자조달 검색창에 Ctrl+V 하세요.');}};document.getElementById('mBody').innerText=d.det||'상세 내용은 국방전자조달 이동 버튼을 눌러 확인하세요.';document.getElementById('d2bModal').style.display='flex';}}{lt}/script{gt}"
+    html = f"{lt}!DOCTYPE html{gt}" + el('html', head + el('body', el('div', top_b + cards + box1 + box2, "class='wrap'") + modal + js), "lang='ko'")
+    with open('index.html', 'w', encoding='utf-8') as f: f.write(html)
+    print('SUCCESS', flush=True)
+
+main()
