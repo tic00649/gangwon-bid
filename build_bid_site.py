@@ -1,91 +1,13 @@
-import json
-import xml.etree.ElementTree as ET
-import os, re, time, requests, numpy as np, pandas as pd
-from datetime import datetime, timedelta, timezone
-from urllib.parse import unquote
-
-KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
-KEYWORDS = ('전기공사', '전기설비', '수변전', '전기안전관리', '전기안전', '안전관리대행', '안전대행', '전기점검', '전기설비점검', '자가용전기', '전기수용설비', '전기안전진단', '기계설비', '기계공사', '설비공사', '냉난방', '공조', '위생설비', '보일러')
-NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
-SES = requests.Session()
-URL_B = 'https://apis.data.go.kr/1230000/ad/BidPublicInfoService02'
-URL_S = 'https://apis.data.go.kr/1230000/as/ScsbidInfoService'
-
-def get_ranges(days):
-    res, cur = [], NOW - timedelta(days=days)
-    while cur < NOW:
-        nxt = min(cur + timedelta(days=6), NOW)
-        res.append((cur.strftime('%Y%m%d0000'), nxt.strftime('%Y%m%d2359')))
-        cur = nxt + timedelta(minutes=1)
-    return res
-
-def call_api(url, params, max_pages=3):
-    out, op = [], url.split('/')[-1]
-    for p in range(1, max_pages + 1):
-        q = {'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}
-        try:
-            r = SES.get(url, params=q, timeout=10)
-            if r.status_code != 200:
-                print('HTTP:', op, r.status_code, flush=True); break
-            d = r.json()
-            resp = d.get('response') or d.get('응답') or {}
-            hdr = resp.get('header') or resp.get('헤더') or {}
-            if str(hdr.get('resultCode', '')) not in ('', '00'):
-                break
-            body = resp.get('body') or {}
-            items = body.get('items') or body.get('항목') or []
-            if isinstance(items, dict): items = items.get('item') or items.get('항목') or []
-            if isinstance(items, dict): items = [items]
-            if not items: break
-            out.extend(items)
-            if len(out) >= int(body.get('totalCount', len(items))): break
-            time.sleep(0.1)
-        except Exception:
-            break
-    return out
-
-def is_gw(txt):
-    if any(bad in txt for bad in ('제주', '경남', '경상남도', '경기도', '서울특별시', '인천광역시', '충청', '전라', '경북', '경상북도')):
-        return False
-    gw_cities = ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양')
-    mil_keys = ('육군','공군','해군','국방','국군','국방시설본부','재정관리단','사단','군단','여단','연대','대대','시설단','사령부','군지사','전비','함대')
-    if any(c in txt for c in gw_cities):
-        return True
-    if any(m in txt for m in mil_keys) or re.search(r'제\d+부대', txt):
-        return True
-    return False
-def is_open(dt_str):
-    c = re.sub(r'[^0-9]', '', str(dt_str or ''))
-    try:
-        if len(c) >= 12: return datetime.strptime(c[:12], '%Y%m%d%H%M') > NOW
-        if len(c) >= 8: return datetime.strptime(c[:8], '%Y%m%d').replace(hour=23, minute=59) > NOW
-    except Exception: pass
-    return True
-
-def fetch_notices():
-    rgn_map = {}
-    for s, e in get_ranges(14):
-        for r in call_api(f'{URL_B}/getBidPblancListInfoPrtcptPsblRgn02', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
-            bno = str(r.get('bidNtceNo') or r.get('입찰 번호') or '')
-            rnm = str(r.get('prtcptPsblRgnNm') or r.get('IncntvRgnNm') or '')
-            if bno and rnm: rgn_map.setdefault(bno, set()).add(rnm)
-    ops = (('공사','getBidPblancListInfoCnstwk02','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getBidPblancListInfoServc02','getBidPblancListInfoServcBsisAmount02'),('물품','getBidPblancListInfoThng02','getBidPblancListInfoThngBsisAmount02'))
-    raw, seen = [], set()
-    for bt, lop, bop in ops:
-        for s, e in get_ranges(14):
-            for it in call_api(f'{URL_B}/{lop}', {'inqryDiv':'1','inqryBgnDt':s,'inqryEndDt':e}, 3):
-                bno, title = str(it.get('bidNtceNo','')), str(it.get('bidNtceNm',''))
-                inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')): continue
                 raw_r = [x.strip() for x in (sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm',''))]) if x.strip()]
-                is_safety = any(sk in title for sk in ('전기안전', '안전관리', '안전대행', '전기점검', '안전진단'))
+                simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip() for x in raw_r))
+                r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
+                if not is_gw(f'{inst} {r_str} {title}'):
+                    continue
+                is_safety = (bt == '용역') or any(sk in title for sk in ('전기안전', '안전관리', '안전대행', '전기점검', '안전진단'))
                 if raw_r and not is_safety:
                     ok_r = [x for x in raw_r if ('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도', '강원도', '강원'))]
                     if not ok_r:
                         continue
-                simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip() for x in raw_r))
-                r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
-                if not is_gw(f'{inst} {r_str} {title}'): continue
                 seen.add(bno); raw.append((bt, bop, it, r_str or '공고문참조'))
     rows = []
     for bt, bop, it, r_str in raw[:25]:
