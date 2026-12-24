@@ -396,7 +396,9 @@ QUAL_MODAL_ASSET = """
 .qual-meta{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px;font-size:13px;line-height:1.55}
 .qual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .qual-field label{display:block;font-size:12px;color:#475569;margin-bottom:4px;font-weight:600}
-.qual-field input,.qual-field select{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px}
+.qual-field input,.qual-field select,.qual-field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px}
+.qual-field textarea{min-height:100px;resize:vertical;font-family:inherit}
+.qual-history-status{display:block;margin-top:5px;font-size:11px;color:#64748b}
 .qual-verdict{padding:14px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc}
 .qual-verdict.pass{background:#ecfdf5;border-color:#10b981;color:#065f46}
 .qual-verdict.warn{background:#fffbeb;border-color:#f59e0b;color:#92400e}
@@ -439,6 +441,11 @@ QUAL_MODAL_ASSET = """
           </select>
         </div>
       </div>
+      <div class="qual-field">
+        <label for="qualCompanyHistory">회사 이력 및 주요 실적</label>
+        <textarea id="qualCompanyHistory" rows="4" maxlength="3000" placeholder="회사 연혁, 주요 실적, 보유 인증·면허 등을 입력하세요." oninput="saveCompanyHistory()"></textarea>
+        <small id="qualCompanyHistoryStatus" class="qual-history-status">입력 내용은 이 브라우저에 자동 저장됩니다.</small>
+      </div>
       <div id="qualVerdict" class="qual-verdict"></div>
     </div>
     <div class="qual-foot">
@@ -449,7 +456,33 @@ QUAL_MODAL_ASSET = """
 </div>
 <script>
 let QUAL_CTX = null;
+const QUAL_COMPANY_HISTORY_KEY = 'gangwonBidCompanyHistory';
 const fmtKRW = n => Math.round(Number(n || 0)).toLocaleString('ko-KR') + '원';
+
+function loadCompanyHistory() {
+  const status = document.getElementById('qualCompanyHistoryStatus');
+  try {
+    document.getElementById('qualCompanyHistory').value =
+      localStorage.getItem(QUAL_COMPANY_HISTORY_KEY) || '';
+  } catch (error) {
+    status.textContent = '저장된 회사 이력을 불러오지 못했습니다.';
+    console.error('회사 이력 불러오기 실패', error);
+  }
+}
+
+function saveCompanyHistory() {
+  const status = document.getElementById('qualCompanyHistoryStatus');
+  try {
+    localStorage.setItem(
+      QUAL_COMPANY_HISTORY_KEY,
+      document.getElementById('qualCompanyHistory').value
+    );
+    status.textContent = '입력 내용이 이 브라우저에 저장되었습니다.';
+  } catch (error) {
+    status.textContent = '저장하지 못했습니다. 브라우저 저장공간을 확인하세요.';
+    console.error('회사 이력 저장 실패', error);
+  }
+}
 
 function openQualModal(btn) {
   QUAL_CTX = {
@@ -467,6 +500,7 @@ function openQualModal(btn) {
     `<div><strong>[${QUAL_CTX.type}] ${QUAL_CTX.bno}</strong> · ${QUAL_CTX.title}</div>` +
     `<div>기관: ${QUAL_CTX.inst} | 지역: ${QUAL_CTX.region} | 업종: ${QUAL_CTX.lic}</div>` +
     `<div>기초금액: <strong>${fmtKRW(QUAL_CTX.base)}</strong> | 낙찰하한율: <strong>${QUAL_CTX.lowRate.toFixed(2)}%</strong> | A값: <strong>${fmtKRW(QUAL_CTX.aVal)}</strong></div>`;
+  loadCompanyHistory();
   document.getElementById('qualAssessRate').value = '99.80';
   applyLowLimitBid();
   document.getElementById('qualModalBackdrop').classList.add('open');
