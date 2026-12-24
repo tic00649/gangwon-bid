@@ -43,28 +43,73 @@ def diag(name, count=0, note=''):
 def call_api(url, params, max_pages=10):
     out, op = list(), url.split('/')[-1]
     for p in range(1, max_pages + 1):
-        try:
-            r = SES.get(url, params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}, timeout=20)
-            if r.status_code != 200:
-                print('HTTP error', op, r.status_code, flush=True); diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}'); FAILED.add(op); break
-            try: resp = r.json().get('response') or {}
-            except ValueError:
-                diag(op, 0, 'JSON 아님: ' + r.text[:150]); FAILED.add(op); break
-            if not resp: diag(op, 0, '예상 밖 응답: ' + r.text[:150])
-            if str((resp.get('header') or {}).get('resultCode', '')) not in ('', '00'):
-                print('API error', op, resp.get('header'), flush=True); diag(op, 0, f"API {resp.get('header')}"); FAILED.add(op); break
-            body = resp.get('body') or {}
-            items = body.get('items') or list()
-            if isinstance(items, dict): items = items.get('item') or [items]
-            if isinstance(items, dict): items = [items]
-            if not items: break
-            out.extend(items); diag(op, len(items))
-            total = int(body.get('totalCount', len(items)))
-            if len(out) >= total: break
-            if p == max_pages: print('Truncated', op, total, flush=True); FAILED.add(op)
-            time.sleep(0.08)
-        except Exception as ex:
-            print('API fail', op, type(ex).__name__, flush=True); diag(op, 0, type(ex).__name__); FAILED.add(op); break
+        succeeded = False
+        last_error = ''
+        stop_paging = False
+        for attempt in range(1, 4):
+            try:
+                r = SES.get(url, params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}, timeout=15)
+                if r.status_code != 200:
+                    last_error = f'HTTP {r.status_code}'
+                    print('HTTP error', op, r.status_code, flush=True)
+                    if attempt < 3:
+                        time.sleep(attempt * 2)
+                        continue
+                    diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
+                    FAILED.add(op)
+                    break
+                try: resp = r.json().get('response') or {}
+                except ValueError:
+                    last_error = 'JSON 아님'
+                    if attempt < 3:
+                        time.sleep(attempt * 2)
+                        continue
+                    diag(op, 0, 'JSON 아님: ' + r.text[:150])
+                    FAILED.add(op)
+                    break
+                if not resp:
+                    last_error = '예상 밖 응답'
+                    diag(op, 0, '예상 밖 응답: ' + r.text[:150])
+                    FAILED.add(op)
+                    break
+                if str((resp.get('header') or {}).get('resultCode', '')) not in ('', '00'):
+                    last_error = 'API 오류'
+                    print('API error', op, resp.get('header'), flush=True)
+                    diag(op, 0, f"API {resp.get('header')}")
+                    FAILED.add(op)
+                    break
+                succeeded = True
+                body = resp.get('body') or {}
+                items = body.get('items') or list()
+                if isinstance(items, dict): items = items.get('item') or [items]
+                if isinstance(items, dict): items = [items]
+                if not items:
+                    stop_paging = True
+                    break
+                out.extend(items); diag(op, len(items))
+                total = int(body.get('totalCount', len(items)))
+                if len(out) >= total:
+                    stop_paging = True
+                else:
+                    stop_paging = False
+                if p == max_pages:
+                    print('Truncated', op, total, flush=True)
+                    FAILED.add(op)
+                time.sleep(0.08)
+                break
+            except Exception as ex:
+                last_error = type(ex).__name__
+                if attempt < 3:
+                    print('API retry', op, attempt, last_error, flush=True)
+                    time.sleep(attempt * 2)
+                    continue
+                print('API fail', op, last_error, flush=True)
+                diag(op, 0, last_error)
+                FAILED.add(op)
+        if stop_paging:
+            break
+        if not succeeded and last_error:
+            break
     diag(op)
     return out
 
@@ -170,7 +215,11 @@ def render_today_table(df):
     ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
     trs = []
     if df is None or df.empty:
-        trs.append(f'<tr><td colspan="{len(headers)}" class="empty">오늘 진행 중인 입찰공고가 없습니다.</td></tr>')
+        if FAILED:
+            message = '데이터 수집 오류로 입찰공고를 확인할 수 없습니다. 잠시 후 다시 갱신됩니다.'
+        else:
+            message = '오늘 진행 중인 입찰공고가 없습니다.'
+        trs.append(f'<tr><td colspan="{len(headers)}" class="empty">{escape(message)}</td></tr>')
     else:
         for _, r in df.iterrows():
             amt = float(r.get('기초금액') or 0)
@@ -413,6 +462,8 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;color:#0f172a;b
 
 def main():
     df = fetch_notices()
+    if df.empty and FAILED:
+        raise RuntimeError('나라장터 API 수집 실패로 index.html을 덮어쓰지 않고 기존 페이지를 보존합니다.')
     html = build_html(df)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
