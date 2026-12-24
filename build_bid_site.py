@@ -130,12 +130,19 @@ def fetch_notices():
                     c_num = re.sub(r'[^0-9]', '', raw_c)
                     clse = f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]} {c_num[8:10]}:{c_num[10:12]}' if len(c_num) >= 12 else (f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]}' if len(c_num) >= 8 else (raw_c or '공고문참조'))
                     if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
+                    det_full = ''
                     det_txt = f"{inst} {title} {d.get('cnstrtsiteRgnNm','')} {d.get('areaNm','')}"
                     try:
                         dq = {'serviceKey': KEY, 'cntrwkNo': bno, 'dcsNo': bno, 'pblancNo': bno, 'bidPblancNo': bno, 'ntatPlanNo': bno}
                         dr = SES.get(f'{d2b_base}/{det_op}', params=dq, timeout=8)
                         if dr.status_code == 200:
                             droot = ET.fromstring(dr.text)
+                            det_pairs = []
+                            for c in droot.iter():
+                                txt = (c.text or '').strip()
+                                if txt and c.tag not in ('resultCode', 'resultMsg', 'numOfRows', 'pageNo', 'totalCount'):
+                                    det_pairs.append(f'{c.tag}: {txt}')
+                            det_full = '\n'.join(dict.fromkeys(det_pairs))
                             det_txt += ' ' + ' '.join((c.text or '').strip() for c in droot.iter() if c.text)
                             if inst in ('방위사업청(국방)', '국방부(부대참조)', '방위사업청'):
                                 d_inst = next(((c.text or '').strip() for c in droot.iter() if ('InsttNm' in c.tag or 'insttNm' in c.tag or 'Orinst' in c.tag or 'DeptNm' in c.tag) and (c.text or '').strip() and '방위사업청' not in (c.text or '')), '')
@@ -281,7 +288,7 @@ def main():
         b_val = float(r['기초금액']) if pd.notna(r['기초금액']) else 0.0
         a_val = float(r['A값']) if pd.notna(r['A값']) else 0.0
         l_val = float(r['하한율']) if pd.notna(r['하한율']) else 88.0
-        d1_flag = is_d_minus_1(r['마감일시']); disp_title = ('[내일마감·최종가] ' + r['공고명']) if d1_flag else r['공고명']; item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':disp_title,'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':b_val,'하한율':l_val,'URL':r['URL'],'D1':d1_flag}
+        d1_flag = is_d_minus_1(r['마감일시']); disp_title = ('[내일마감·최종가] ' + r['공고명']) if d1_flag else r['공고명']; item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':disp_title,'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':b_val,'하한율':l_val,'URL':r['URL'],'D1':d1_flag,'상세내용':r.get('상세내용','')}
         for i, (rv, _) in enumerate(rec, 1):
             raw_bid = ((b_val * rv / 100.0 - a_val) * l_val / 100.0) + a_val
             bid = int(np.ceil(raw_bid)) if (b_val > 0 and pd.notna(raw_bid)) else 0
@@ -352,6 +359,10 @@ def main():
     box1 = el('div', el('h3','오늘의 입찰공고 및 추천 투찰금액 (마감임박순)',"style='margin-top:0'")+el('table', el('thead',el('tr',''.join([el('th',h) for h in ('구분','공고번호','입찰공고명','수요기관','참가지역','마감일시','기초금액','1순위 추천투찰가','2순위 추천투찰가')])))+el('tbody',trs)), "class='box'")
     box2 = el('div', el('h3','최근 강원도 개찰예정가격(개찰가) 이력 (최신 25건)',"style='margin-top:0'")+el('table', el('thead',el('tr',''.join([el('th',h) for h in ('개찰일시','구분','입찰공고명','수요기관','기초금액','개찰예정가격','사정율','추천 적중여부')])))+el('tbody',otrs)), "class='box'")
     html = f"{chr(60)}!DOCTYPE html{chr(62)}" + el('html', head + el('body', el('div', top_b + cards + box1 + box2, "class='wrap'")), "lang='ko'")
+    d2b_dict = {str(r['공고번호']): {'title': str(r['공고명']), 'inst': str(r['수요기관']), 'clse': str(r['마감일시']), 'amt': f"{int(r['기초금액']):,}원" if r['기초금액']>0 else '미공개', 'url': str(r['URL']), 'det': str(r.get('상세내용',''))} for _, r in df_c.iterrows() if r['구분']=='국방'}
+    modal_html = "<div id='d2bModal' style='display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);z-index:9999;justify-content:center;align-items:center'><div style='background:#fff;width:92%;max-width:760px;max-height:85vh;border-radius:12px;padding:22px;overflow-y:auto;box-shadow:0 10px 25px rgba(0,0,0,0.3)'><div style='display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #1e3a8a;padding-bottom:10px;margin-bottom:14px'><h3 id='mTitle' style='margin:0;color:#1e3a8a;font-size:17px'></h3><button onclick=\"document.getElementById('d2bModal').style.display='none'\" style='background:#ef4444;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;font-weight:bold'>닫기 ✕</button></div><div id='mMeta' style='background:#f8fafc;padding:12px;border-radius:8px;margin-bottom:12px;font-size:13px;line-height:1.7'></div><div style='margin-bottom:14px'><a id='mLink' href='https://d2b.go.kr' target='_blank' rel='noreferrer noopener' style='display:inline-block;background:#1d4ed8;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px'>국방전자조달(D2B) 이동 (공고번호 자동복사) ↗</a></div><div style='font-weight:bold;margin-bottom:6px;font-size:14px'>[방위사업청 공고문 상세 데이터]</div><pre id='mBody' style='background:#f1f5f9;padding:12px;border-radius:8px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:360px;overflow-y:auto;font-family:inherit'></pre></div></div>"
+    script_js = f"<script>const D2B_DATA = {json.dumps(d2b_dict, ensure_ascii=False)}; function openD2B(bno){{ const d = D2B_DATA[bno]; if(!d) return; document.getElementById('mTitle').innerText = '[' + bno + '] ' + d.title; document.getElementById('mMeta').innerHTML = '<b>발주기관:</b> ' + d.inst + ' &nbsp;|&nbsp; <b>기초금액:</b> ' + d.amt + '<br><b>마감일시:</b> <span style=\"color:#dc2626;font-weight:bold\">' + d.clse + '</span>'; document.getElementById('mLink').onclick = function(){{ navigator.clipboard.writeText(bno); alert('공고번호 [' + bno + '] 가 복사되었습니다. 열리는 국방전자조달 검색창에 Ctrl+V 하세요.'); }}; document.getElementById('mBody').innerText = d.det || '상세 공고문 원문은 상단 국방전자조달 이동 버튼을 눌러 확인하세요.'; document.getElementById('d2bModal').style.display = 'flex'; }}</script>"
+    html = html.replace('</body>', modal_html + script_js + '</body>')
     with open('index.html', 'w', encoding='utf-8') as f: f.write(html)
     print('SUCCESS', flush=True)
 
