@@ -60,8 +60,7 @@ def is_d1(dt_str):
         if len(c) >= 8: return (datetime.strptime(c[:8], '%Y%m%d').date() - NOW.date()).days == 1
     except Exception: pass
     return False
-
-def fetch_notices():
+    def fetch_notices():
     rgn_map = {}
     for s, e in get_ranges(14):
         for r in call_api(f'{URL_B}/getBidPblancListInfoPrtcptPsblRgn02', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
@@ -127,3 +126,14 @@ def fetch_notices():
                                 dn = re.sub(r'[^0-9]', '', dc)
                                 if len(dn) >= 12: clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]} {dn[8:10]}:{dn[10:12]}'
                                 elif len(dn) >= 8: clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]}'
+                    except Exception: pass
+                    if any(b in det_txt for b in BAD_RGNS): continue
+                    seen.add(bno)
+                    br = pd.to_numeric(d.get('baseAmnt') or d.get('bsicExpt') or d.get('budgetAmount'), errors='coerce')
+                    rows.append({'구분': '국방', '공고번호': bno, '공고명': title, '수요기관': inst, '지역': '강원' if any(g in det_txt for g in gw_chk) else '전국', '범위': 2, '기초금액': float(round(float(br))) if (pd.notna(br) and br > 0) else 0.0, '하한율': 87.745, 'A값': 0.0, '마감일시': clse, 'URL': D2B_HOME, '상세내용': det_full})
+        except Exception: pass
+    df = pd.DataFrame(rows)
+    print('Notices:', len(df), flush=True)
+    if df.empty: return df
+    df['yw'] = df.apply(lambda x: 0 if '영월' in str(x.get('수요기관','')) + str(x.get('지역','')) + str(x.get('공고명','')) else 1, axis=1)
+    return df.sort_values(list(('yw', '마감일시'))).drop(columns=list(('yw',))).reset_index(drop=True)
