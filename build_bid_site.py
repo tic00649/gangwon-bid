@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
-KEYWORDS = ('전기공사', '전기설비', '수변전', '전기안전관리', '기계설비', '기계공사', '설비공사', '냉난방', '공조', '위생설비', '보일러')
+KEYWORDS = ('전기공사', '전기설비', '수변전', '전기안전관리', '전기안전', '안전관리대행', '안전대행', '전기점검', '전기설비점검', '자가용전기', '전기수용설비', '전기안전진단', '기계설비', '기계공사', '설비공사', '냉난방', '공조', '위생설비', '보일러')
 NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
 SES = requests.Session()
 URL_B = 'https://apis.data.go.kr/1230000/ad/BidPublicInfoService02'
