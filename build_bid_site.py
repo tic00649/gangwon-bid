@@ -14,7 +14,7 @@ KW_MAP = {
 KEYWORDS = tuple(set(sum(KW_MAP.values(), ())))
 NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
 SES = requests.Session()
-URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService'
+URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
 URL_S = 'https://' + 'apis.data.go.kr/1230000/as/ScsbidInfoService'
 URL_D = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
 D2B_HOME = 'https://' + 'www.d2b.go.kr'
@@ -101,7 +101,7 @@ def is_d1(dt_str):
 
 def fetch_notices():
     rgn_map = {}
-    rgn_op = 'getBidPblancListInfoPrtcptPsblRgn'
+    rgn_op = 'getBidPblancListInfoPrtcptPsblRgn02'
     for s, e in get_ranges(21):
         for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
             bno, rnm = str(r.get('bidNtceNo') or ''), str(r.get('prtcptPsblRgnNm') or '')
@@ -111,7 +111,7 @@ def fetch_notices():
         found, basis = list(), {}
         for s, e in get_ranges(21):
             q = {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}
-            for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}', q, 30):
+            for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}02', q, 30):
                 bno, title = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', ''))
                 if not bno or bno in seen or '소방' in title or '산업안전' in title or not title_match(title, bt) or not is_open(it.get('bidClseDt')): continue
                 diag(f'{bt} 검색어·마감 통과', 1)
@@ -119,7 +119,7 @@ def fetch_notices():
                 if region is None: diag(f'{bt} 지역제한 제외', 1); continue
                 if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
                 seen.add(bno); found.append((it, region))
-            for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount', q, 20):
+            for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount02', q, 20):
                 basis[str(b.get('bidNtceNo', ''))] = b
         for it, region in found:
             bno = str(it.get('bidNtceNo', ''))
@@ -250,7 +250,7 @@ def fetch_d2b():
 def fetch_openings():
     b_map = {}
     for s, e in get_ranges(60):
-        for lop in ('getBidPblancListInfoCnstwk', 'getBidPblancListInfoServc'):
+        for lop in ('getBidPblancListInfoCnstwk02', 'getBidPblancListInfoServc02'):
             for it in call_api(f'{URL_B}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 4):
                 bno = str(it.get('bidNtceNo', ''))
                 br, pr = pd.to_numeric(it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
@@ -258,7 +258,7 @@ def fetch_openings():
                 if bno and amt > 0: b_map[bno] = amt
     cands, seen = list(), set()
     for s, e in get_ranges(60):
-        for bt, lop, bop in (('공사', 'getScsbidListSttusCnstwk', 'getBidPblancListInfoCnstwkBsisAmount'), ('용역', 'getScsbidListSttusServc', 'getBidPblancListInfoServcBsisAmount')):
+        for bt, lop, bop in (('공사', 'getScsbidListSttusCnstwk', 'getBidPblancListInfoCnstwkBsisAmount02'), ('용역', 'getScsbidListSttusServc', 'getBidPblancListInfoServcBsisAmount02')):
             for it in call_api(f'{URL_S}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 4):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
                 if not bno or bno in seen or ('소방' in title) or ('산업안전' in title) or not title_match(title, bt) or not is_gw(f'{inst} {title}'): continue
