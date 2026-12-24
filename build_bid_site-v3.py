@@ -159,7 +159,7 @@ def is_open(dt_str):
     try:
         if len(c) >= 12: return datetime.strptime(c[:12], '%Y%m%d%H%M') > NOW
         if len(c) >= 8: return datetime.strptime(c[:8], '%Y%m%d').replace(hour=23, minute=59) > NOW
-    except Exception: pass
+    except ValueError: return False
     return False
 
 def fetch_notices():
@@ -277,6 +277,12 @@ def render_today_table(df, recommendations=None):
             due = str(r.get('마감일시') or '')
             url = str(r.get('URL') or G2B_HOME)
             recommendation = recommendations.get(bno, {})
+            inline_recommendation = ''
+            if recommendation.get('rate') is not None and recommendation.get('amount') is not None:
+                inline_recommendation = (
+                    f'<small class="recommendation-inline">1순위 추천 '
+                    f'{float(recommendation["rate"]):.4f}% · {fmt_num(recommendation["amount"])}원</small>'
+                )
             btn = (
                 f'<button type="button" class="btn-qual" '
                 f'data-bno="{escape(bno)}" '
@@ -293,7 +299,7 @@ def render_today_table(df, recommendations=None):
             cells = [
                 f'<td>{escape(bt)}</td>',
                 f'<td>{escape(bno)}</td>',
-                f'<td class="title">{escape(title)}</td>',
+                f'<td class="title">{escape(title)}{inline_recommendation}</td>',
                 f'<td>{escape(inst)}</td>',
                 f'<td>{escape(lic)}</td>',
                 f'<td>{escape(reg)}</td>',
@@ -308,10 +314,10 @@ def render_today_table(df, recommendations=None):
             ]
             trs.append('<tr>' + ''.join(cells) + '</tr>')
     return (
-        '<table id="todayBidTable" class="bid-table">'
+        '<div class="table-scroll"><table id="todayBidTable" class="bid-table">'
         f'<thead><tr>{ths}</tr></thead>'
         f'<tbody>{"".join(trs)}</tbody>'
-        '</table>'
+        '</table></div>'
     )
 
 def render_opening_results(results):
@@ -334,8 +340,8 @@ def render_opening_results(results):
         rows.append(f'<tr><td colspan="{len(headers)}" class="empty">개찰 결과가 없습니다.</td></tr>')
     ths = ''.join(f'<th>{escape(header)}</th>' for header in headers)
     return (
-        '<table class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
-        + ''.join(rows) + '</tbody></table>'
+        '<div class="table-scroll"><table class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
+        + ''.join(rows) + '</tbody></table></div>'
     )
 
 QUAL_MODAL_ASSET = """
@@ -515,19 +521,21 @@ def build_html(today_df, recommendations=None, results=None):
 <title>강원 입찰공고 현황</title>
 <style>
 body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;color:#0f172a;background:#f8fafc}}
-.bid-table{{width:100%;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+.table-scroll{{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-bottom:24px}}
+.bid-table{{width:max-content;min-width:100%;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
 .bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:8px 10px;font-size:13px;vertical-align:middle}}
 .bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:nowrap}}
 .bid-table td.num{{text-align:right;white-space:nowrap}}
 .bid-table td.action-cell{{text-align:center;white-space:nowrap}}
 .bid-table td.empty{{text-align:center;padding:24px;color:#64748b}}
+.recommendation-inline{{display:block;margin-top:4px;color:#1d4ed8;font-weight:600;white-space:nowrap}}
 </style>
 </head>
 <body>
-<h2>오늘의 입찰공고</h2>
-{table_html}
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}
+<h2>오늘의 입찰공고</h2>
+{table_html}
 {QUAL_MODAL_ASSET}
 </body>
 </html>
