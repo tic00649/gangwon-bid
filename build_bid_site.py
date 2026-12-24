@@ -129,7 +129,8 @@ def fetch_notices():
                                 di = next(((c.text or '').strip() for c in droot.iter() if ('InsttNm' in c.tag or 'insttNm' in c.tag or 'Orinst' in c.tag or 'DeptNm' in c.tag) and (c.text or '').strip() and '방위사업청' not in (c.text or '')), '')
                                 if di: inst = di
                             if clse == '공고문참조':
-                                dc = next(((c.text or '').strip() for c in droot.iter() if ('ClosDt' in c.tag or 'closDt' in c.tag or 'ClosDe' in c.tag) and (c.text or '').strip()), '')
+                                 dc = next(((c.text or '').strip() for c in droot.iter() if ('ClosDt' in c.tag or 'closDt' in c.tag or 'ClosDe' in c.tag) and (c.text or '').strip()), ''); dn = re.sub(r'[^0-9]', '', dc); clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]} {dn[8:10]}:{dn[10:12]}' if len(dn) >= 12 else (f'{dn[:4]}-{dn[4:6]}-{dn[6:8]}' if len(dn) >= 8 else clse)
+                    except Exception: pass
                                  dn = re.sub(r'[^0-9]', '', dc); clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]} {dn[8:10]}:{dn[10:12]}' if len(dn) >= 12 else (f'{dn[:4]}-{dn[4:6]}-{dn[6:8]}' if len(dn) >= 8 else clse)
 
                     except Exception: pass
