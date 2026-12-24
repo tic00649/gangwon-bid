@@ -77,7 +77,13 @@ def fetch_notices():
                 bno, title = str(it.get('bidNtceNo','')), str(it.get('bidNtceNm',''))
                 inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
                 if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')): continue
-                raw_r = sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm',''))]; simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip() for x in raw_r if x.strip())); r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
+                raw_r = [x.strip() for x in (sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm',''))]) if x.strip()]
+                if raw_r:
+                    ok_r = [x for x in raw_r if ('영월' in x) or (x in ('강원특별자치도', '강원도', '강원', '전국'))]
+                    if not ok_r:
+                        continue
+                simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip() for x in raw_r))
+                r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
                 if not is_gw(f'{inst} {r_str} {title}'): continue
                 seen.add(bno); raw.append((bt, bop, it, r_str or '공고문참조'))
     rows = []
