@@ -335,8 +335,23 @@ def render_today_table(df, recommendations=None):
         '</table></div>'
     )
 
+def result_proximity(item):
+    try:
+        actual_rate = float(item.get('사정율'))
+    except (TypeError, ValueError):
+        return '-'
+    match = re.search(r'\((\d+(?:\.\d+)?)%\)', str(item.get('추천내역') or ''))
+    if not np.isfinite(actual_rate) or not match:
+        return '-'
+    recommended_rate = float(match.group(1))
+    if recommended_rate == 0:
+        return '-'
+    difference = abs(actual_rate - recommended_rate)
+    proximity = max(0.0, (1 - difference / abs(recommended_rate)) * 100)
+    return f'{proximity:.4f}% ({difference:.4f}%p 차이)'
+
 def render_opening_results(results):
-    headers = ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '개찰예정가격', '실제 사정율', '추천 내역', '적중 결과')
+    headers = ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '개찰예정가격', '실제 사정율', '추천 내역', '근접도', '1순위 적중')
     rows = []
     first_rank_hits = [
         item for item in results
@@ -352,6 +367,7 @@ def render_opening_results(results):
             fmt_num(item.get('개찰예정가격')),
             f'{float(item["사정율"]):.4f}%' if item.get('사정율') is not None else '-',
             item.get('추천내역', '-'),
+            result_proximity(item),
             item.get('적중결과', '-'),
         )
         rows.append('<tr>' + ''.join(
@@ -560,10 +576,10 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 #todayBidTable th:nth-child(11){{width:8%}} #todayBidTable th:nth-child(12){{width:7%}}
 #todayBidTable th:nth-child(13){{width:3%}} #todayBidTable th:nth-child(14){{width:8%}}
 #openingResultsTable th:nth-child(1){{width:10%}} #openingResultsTable th:nth-child(2){{width:5%}}
-#openingResultsTable th:nth-child(3){{width:24%}} #openingResultsTable th:nth-child(4){{width:15%}}
+#openingResultsTable th:nth-child(3){{width:20%}} #openingResultsTable th:nth-child(4){{width:13%}}
 #openingResultsTable th:nth-child(5){{width:9%}} #openingResultsTable th:nth-child(6){{width:9%}}
-#openingResultsTable th:nth-child(7){{width:7%}} #openingResultsTable th:nth-child(8){{width:12%}}
-#openingResultsTable th:nth-child(9){{width:9%}}
+#openingResultsTable th:nth-child(7){{width:7%}} #openingResultsTable th:nth-child(8){{width:10%}}
+#openingResultsTable th:nth-child(9){{width:8%}} #openingResultsTable th:nth-child(10){{width:9%}}
 @media(max-width:760px){{
   body{{padding:8px}}
   .table-scroll{{overflow:visible}}
