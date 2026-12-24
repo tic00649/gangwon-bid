@@ -131,7 +131,6 @@ def fetch_notices():
                             if clse == '공고문참조':
                                 dc = next(((c.text or '').strip() for c in droot.iter() if ('ClosDt' in c.tag or 'closDt' in c.tag or 'ClosDe' in c.tag) and (c.text or '').strip()), '')
                                 dn = re.sub(r'[^0-9]', '', dc)
-                               python
 def fetch_openings():
     b_map = {}
     for s, e in get_ranges(60):
