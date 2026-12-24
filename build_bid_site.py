@@ -32,7 +32,8 @@ MIL_KEYS = (
 )
 
 def get_ranges(days):
-    res, cur = [], NOW - timedelta(days=days)
+    res = list()
+    cur = NOW - timedelta(days=days)
     while cur < NOW:
         nxt = min(cur + timedelta(days=6), NOW)
         res.append((cur.strftime('%Y%m%d0000'), nxt.strftime('%Y%m%d2359')))
@@ -40,7 +41,7 @@ def get_ranges(days):
     return res
 
 def call_api(url, params, max_pages=3):
-    out = []
+    out = list()
     for p in range(1, max_pages + 1):
         q = {'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}
         try:
@@ -52,11 +53,11 @@ def call_api(url, params, max_pages=3):
             if str((resp.get('header') or {}).get('resultCode', '')) not in ('', '00'):
                 break
             body = resp.get('body') or {}
-            items = body.get('items') or []
+            items = body.get('items') or list()
             if isinstance(items, dict):
-                items = items.get('item') or []
+                items = items.get('item') or list()
             if isinstance(items, dict):
-                items = [items]
+                items = list((items,))
             if not items:
                 break
             out.extend(items)
@@ -106,7 +107,8 @@ def fetch_notices():
         ('용역', 'getBidPblancListInfoServc02', 'getBidPblancListInfoServcBsisAmount02'),
         ('물품', 'getBidPblancListInfoThng02', 'getBidPblancListInfoThngBsisAmount02')
     )
-    raw, seen = [], set()
+    raw = list()
+    seen = set()
     for bt, lop, bop in ops:
         for s, e in get_ranges(14):
             for it in call_api(f'{URL_B}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
@@ -115,9 +117,9 @@ def fetch_notices():
                 inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
                 if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')):
                     continue
-                raw_r = [x.strip() for x in (sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm', ''))]) if x.strip()]
+                raw_r = list(x.strip() for x in (sorted(rgn_map.get(bno, set())) or list((str(it.get('cnstrtsiteRgnNm', '')),))) if x.strip())
                 simp_r = sorted(set(
-                    re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip()
+                    re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split().pop(0) + ' ' + x.split().pop(1) if len(x.split()) >= 2 else x).strip()
                     for x in raw_r
                 ))
                 r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
@@ -125,13 +127,13 @@ def fetch_notices():
                     continue
                 is_safety = (bt == '용역') or any(sk in title for sk in ('전기안전', '안전관리', '안전대행', '전기점검', '안전진단'))
                 if raw_r and not is_safety:
-                    ok_r = [x for x in raw_r if ('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도', '강원도', '강원'))]
+                    ok_r = list(x for x in raw_r if ('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도', '강원도', '강원')))
                     if not ok_r:
                         continue
                 seen.add(bno)
                 raw.append((bt, bop, it, r_str or '제한없음(공고문참조)'))
 
-    rows = []
+    rows = list()
     for bt, bop, it, r_str in raw[:35]:
         bno = str(it.get('bidNtceNo', ''))
         bi = next(iter(call_api(f'{URL_B}/{bop}', {'inqryDiv': '2', 'bidNtceNo': bno}, 1)), {})
@@ -172,7 +174,7 @@ def fetch_notices():
                 continue
             root = ET.fromstring(r1.text)
             lp = max(1, (int(root.findtext('.//totalCount') or 0) + 99) // 100)
-            for pg in sorted(set([1, max(1, lp - 1), lp])):
+            for pg in sorted(set((1, max(1, lp - 1), lp))):
                 rt = root if pg == 1 else ET.fromstring(SES.get(f'{URL_D}/{op}', params={**q1, 'pageNo': pg}, timeout=15).text)
                 for item in rt.iter('item'):
                     d = {c.tag: (c.text or '').strip() for c in item}
@@ -194,5 +196,4 @@ def fetch_notices():
                         dr = SES.get(f'{URL_D}/{det_op}', params={'serviceKey': KEY, 'cntrwkNo': bno, 'dcsNo': bno, 'pblancNo': bno, 'bidPblancNo': bno, 'ntatPlanNo': bno}, timeout=8)
                         if dr.status_code == 200:
                             droot = ET.fromstring(dr.text)
-                            det_pairs = [
-                                f'{c.tag}: {(c.text or "").strip()}'
+                            det_pairs = list(
