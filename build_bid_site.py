@@ -137,3 +137,123 @@ def is_d1(dt_str):
     if df.empty: return df
     df['yw'] = df.apply(lambda x: 0 if '영월' in str(x.get('수요기관','')) + str(x.get('지역','')) + str(x.get('공고명','')) else 1, axis=1)
     return df.sort_values(list(('yw', '마감일시'))).drop(columns=list(('yw',))).reset_index(drop=True)
+    def fetch_openings():
+    b_map = {}
+    for s, e in get_ranges(60):
+        for lop in ('getBidPblancListInfoCnstwk02', 'getBidPblancListInfoServc02'):
+            for it in call_api(f'{URL_B}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
+                bno = str(it.get('bidNtceNo', ''))
+                br, pr = pd.to_numeric(it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
+                amt = float(br) if (pd.notna(br) and br > 0) else (round(float(pr) * 1.1) if (pd.notna(pr) and pr > 0) else 0.0)
+                if bno and amt > 0: b_map[bno] = amt
+    cands, seen = list(), set()
+    for s, e in get_ranges(60):
+        for bt, lop, bop in (('공사','getScsbidListSttusCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getScsbidListSttusServc','getBidPblancListInfoServcBsisAmount02')):
+            for it in call_api(f'{URL_S}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
+                bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
+                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_gw(f'{inst} {title}'): continue
+                seen.add(bno); cands.append((bt, bop, it))
+    cands.sort(key=lambda x: str(x[2].get('rlOpengDt') or x[2].get('opengDt') or ''), reverse=True)
+    rows = list()
+    for bt, bop, it in cands[:40]:
+        bno = str(it.get('bidNtceNo', ''))
+        pp = pd.to_numeric(it.get('plnprc'), errors='coerce')
+        if pd.isna(pp) or pp <= 0:
+            sa, sr = pd.to_numeric(it.get('sucsfbidAmt'), errors='coerce'), pd.to_numeric(it.get('sucsfbidRate'), errors='coerce')
+            if pd.notna(sa) and pd.notna(sr) and sr > 0: pp = sa / (sr / 100.0)
+        ba = b_map.get(bno, 0.0)
+        if ba <= 0:
+            v = pd.to_numeric(next(iter(call_api(f'{URL_B}/{bop}', {'inqryDiv': '2', 'bidNtceNo': bno}, 1)), {}).get('bssamt'), errors='coerce')
+            if pd.notna(v) and v > 0: ba = float(v)
+        if ba > 0 and pd.notna(pp) and pp > 0:
+            rate = round((float(pp) / ba) * 100, 4)
+            if 97.0 <= rate <= 103.0: rows.append({'개찰일시': str(it.get('rlOpengDt') or it.get('opengDt') or ''), '구분': bt, '공고명': str(it.get('bidNtceNm', '')), '수요기관': str(it.get('dminsttNm') or it.get('ntceInsttNm') or ''), '기초금액': ba, '개찰예정가격': float(pp), '사정율': rate})
+    print('Openings:', len(rows), flush=True)
+    return pd.DataFrame(rows)
+
+def get_top5(df, rng=None):
+    if df.empty: return list(((100.22,'표준 중심'),(100.12,'약강세'),(100.32,'상단 공략'),(99.88,'하단 방어'),(100.05,'평균 지지')))
+    sub = df.copy()
+    if rng is not None:
+        f = sub[(sub['사정율'] >= 100.0 - rng) & (sub['사정율'] <= 100.0 + rng)]
+        if len(f) >= 5: sub = f
+    bins = np.arange(97.0, 103.2, 0.2)
+    sub['bin'] = pd.cut(sub['사정율'], bins=bins, labels=list(f'{b:.2f}~{b+0.2:.2f}%' for b in bins[:-1]), right=False)
+    vc = sub['bin'].value_counts()
+    cands = list((round(float(sub[sub['bin']==b]['사정율'].median()), 4), f'최다밀집({b})') for b in vc[vc>0].head(3).index)
+    cands.extend(((round(float(sub.head(10)['사정율'].median()), 4), '최근10건 추세'), (round(float(sub['사정율'].mean()), 4), '전체 평균')))
+    out, used = list(), set()
+    for r, m in cands:
+        if r not in used: used.add(r); out.append((r, m))
+        if len(out) >= 5: break
+    return out
+
+def el(n, t='', a=''):
+    lt, gt = chr(60), chr(62)
+    return f"{lt}{n}{' ' + a if a else ''}{gt}{t}{lt}/{n}{gt}"
+
+def load_json(p, d):
+    if os.path.exists(p):
+        try:
+            with open(p, 'r', encoding='utf-8') as f: return json.load(f)
+        except Exception: pass
+    return d
+
+def main():
+    if not KEY: raise RuntimeError('G2B_SERVICE_KEY missing')
+    df_n, df_o_new = fetch_notices(), fetch_openings()
+    old_o = load_json('openings_history.json', list())
+    df_o = pd.concat(list((df_o_new, pd.DataFrame(old_o))), ignore_index=True) if (not df_o_new.empty or old_o) else pd.DataFrame()
+    if not df_o.empty:
+        df_o = df_o.drop_duplicates(subset=list(('개찰일시', '공고명'))).sort_values('개찰일시', ascending=False).head(150).reset_index(drop=True)
+        df_o.to_json('openings_history.json', orient='records', force_ascii=False, indent=2)
+    t_all, t_r2, t_r3 = get_top5(df_o), get_top5(df_o, 2), get_top5(df_o, 3)
+    crows = list()
+    for _, r in df_n.iterrows():
+        rec = t_r3 if r['범위'] == 3 else t_r2
+        bv, av, lv, d1 = float(r['기초금액'] or 0), float(r['A값'] or 0), float(r['하한율'] or 88.0), is_d1(r['마감일시'])
+        item = {'구분': r['구분'], '공고번호': r['공고번호'], '공고명': ('[내일마감·최종가] ' + r['공고명']) if d1 else r['공고명'], '수요기관': r['수요기관'], '지역': r['지역'], '마감일시': r['마감일시'], '기초금액': bv, '하한율': lv, 'URL': r['URL'], 'D1': d1, '상세내용': r.get('상세내용', '')}
+        for i, (rv, _) in enumerate(rec, 1):
+            rb = ((bv * rv / 100.0 - av) * lv / 100.0) + av
+            item[f'{i}순위사정율'], item[f'{i}순위투찰가'] = rv, int(np.ceil(rb)) if (bv > 0 and pd.notna(rb)) else 0
+        crows.append(item)
+    df_c = pd.DataFrame(crows)
+    hist = load_json('bid_history.json', {})
+    for it in crows:
+        bno = str(it['공고번호'])
+        if it['기초금액'] > 0 and (it.get('D1') or bno not in hist):
+            hist[bno] = {'공고명': it['공고명'].replace('[내일마감·최종가] ', ''), '기초금액': it['기초금액'], '하한율': it['하한율'], '추천': {f'{i}순위': list((it[f'{i}순위사정율'], it[f'{i}순위투찰가'])) for i in range(1, 6)}}
+    with open('bid_history.json', 'w', encoding='utf-8') as f: json.dump(hist, f, ensure_ascii=False, indent=2)
+    hit_cnt = 0
+    if not df_o.empty:
+        badges, rtxts = list(), list()
+        for _, r in df_o.iterrows():
+            to, ro = str(r['공고명']), float(r['사정율'])
+            mh = next((v for v in hist.values() if v.get('공고명') == to), None)
+            bl, bd, bt_s = '-', 999.0, '-'
+            if mh and '추천' in mh:
+                for rk, (rv, bp) in mh['추천'].items():
+                    df_v = abs(ro - float(rv))
+                    if df_v < bd:
+                        bd, bt_s = df_v, f"{rk} {int(bp):,}원 ({rv}%)"
+                        bl = f"★ {rk} 적중! (오차 {df_v:.4f}%p)" if df_v <= 0.05 else (f"◎ {rk} 근접 (오차 {df_v:.4f}%p)" if df_v <= 0.15 else f"차이 {df_v:.4f}%p")
+            else:
+                for rk, (rv, _) in enumerate(t_all, 1):
+                    df_v = abs(ro - float(rv))
+                    if df_v < bd:
+                        bd, bt_s = df_v, f"기준 {rk}순위 ({rv}%)"
+                        bl = f"★ {rk}순위 사정율 적중!" if df_v <= 0.05 else (f"◎ {rk}순위 사정율 근접" if df_v <= 0.15 else '-')
+            if bl.startswith('★'): hit_cnt += 1
+            badges.append(bl); rtxts.append(bt_s)
+        df_o['추천내역'], df_o['적중결과'] = rtxts, badges
+    with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
+        (df_c.drop(columns=list(('URL','D1','상세내용')), errors='ignore') if not df_c.empty else pd.DataFrame(list(({'안내':'신규 공고 없음'},)))).to_excel(w, sheet_name='오늘의_입찰공고', index=False)
+        pd.DataFrame(list(({'순위':f'{i}순위','사정율(%)':r,'근거':m} for i,(r,m) in enumerate(t_all,1)))).to_excel(w, sheet_name='추천사정율5선', index=False)
+        if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
+    trs = ''.join(list(el('tr', ''.join(list((el('td',r['구분']),el('td',r['공고번호']),el('td',el('a',r['공고명'],f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분']=='국방' else el('a',r['공고명'],f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"),"style='text-align:left'"),el('td',r['수요기관']),el('td',r['지역']),el('td',r['마감일시'],"style='color:#dc2626;font-weight:bold'"),el('td',f"{int(r['기초금액']):,}원" if r['기초금액']>0 else '미공개'),el('td',f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가']>0 else '-',"style='background:#eff6ff;font-weight:bold;color:#1d4ed8'"),el('td',f"{int(r['2순위투찰가']):,}원 ({r['2순위사정율']}%)" if r['2순위투찰가']>0 else '-',"style='background:#f0fdf4;font-weight:bold;color:#15803d'")))), "style='background:#fffbeb'" if '영월' in str(r['수요기관'])+str(r['지역'])+str(r['공고명']) else '') for _, r in df_c.iterrows())) or el('tr', el('td','조건 일치 신규 공고가 없습니다.',"colspan='9' style='padding:24px'"))
+    otrs = ''.join(list(el('tr', ''.join(list((el('td',r['개찰일시']),el('td',r['구분']),el('td',r['공고명'],"style='text-align:left'"),el('td',r['수요기관']),el('td',f"{int(r['기초금액']):,}원"),el('td',f"{int(r['개찰예정가격']):,}원"),el('td',f"{r['사정율']:.4f}%","style='font-weight:bold'"),el('td',r.get('적중결과','-'),"style='font-weight:bold;color:#b45309'")))), "style='background:#fef9c3'" if str(r.get('적중결과','')).startswith('★') else ("style='background:#e0f2fe'" if str(r.get('적중결과','')).startswith('◎') else '')) for _, r in df_o.head(25).iterrows())) or el('tr', el('td','개찰 데이터 없음',"colspan='8' style='padding:20px'"))
+    top1_r = t_all[0][0] if t_all else 100.22
+    avg_s, med_s = (f"{df_o['사정율'].mean():.4f}%" if not df_o.empty else '-'), (f"{df_o['사정율'].median():.4f}%" if not df_o.empty else '-')
+    lt, gt = chr(60), chr(62)
+    css = "body{font-family:'Malgun Gothic',sans-serif;background:#f1f5f9;margin:0;padding:16px;color:#1e293b}.wrap{max-width:1360px;margin:auto}.top{background:#1e3a8a;color:#fff;padding:20px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}.btn{background:#10b981;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:16px 0}.card{background:#fff;padding:16px;border-radius:10px;border-left:4px solid #2563eb}.box{background:#fff;padding:18px;border-radius:10px;margin-bottom:18px;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;text-align:center}th,td{padding:9px;border-bottom:1px solid #e2e8f0}th{background:#f8fafc}"
+    head = el('head', el('meta','',"charset='UTF-8'")+el('meta','',"name='viewport' content='width=device-width,initial-scale=1'")+el('title','강원도 입찰 모닝 브리핑')+el('style',css))
