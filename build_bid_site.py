@@ -4,7 +4,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
-KEYWORDS = ('전기공사','전기설비','전기보수','전기시설','수변전','배전','전력','조명','가로등','전기안전관리','전기안전','안전관리대행','안전대행','전기점검','전기설비점검','자가용전기','전기수용설비','전기안전진단','기계설비','기계공사','설비공사','냉난방','난방','공조','환기','위생설비','위생','보일러','급탕','배관','급수','펌프','전기안전관리대행','시설보수')
+KW_MAP = {
+    '공사': ('전기공사', '기계설비', '기계공사', '설비공사'),
+    '용역': ('전기안전관리대행', '전기안전관리', '전기안전대행', '전기안전'),
+    '물품': ('자동제어', '계측제어'),
+    '국방': ('전기공사', '기계설비', '기계공사', '설비공사', '전기안전관리대행', '전기안전관리', '자동제어', '계측제어')
+}
+KEYWORDS = tuple(set(sum(KW_MAP.values(), ())))
 NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
 SES = requests.Session()
 URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
@@ -72,14 +78,14 @@ def fetch_notices():
         for s, e in get_ranges(14):
             for it in call_api(f'{URL_B}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')): continue
+                if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_open(it.get('bidClseDt')): continue
                 raw_r = [x.strip() for x in (sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm', ''))]) if x.strip()]
                 simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', ' '.join(x.split()[:2])).strip() for x in raw_r))
                 r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
                 if not is_gw(f'{inst} {r_str} {title}'): continue
-                is_safety = (bt == '용역') or any(sk in title for sk in ('전기안전','안전관리','안전대행','전기점검','안전진단'))
+                is_safety = False
                 if raw_r and not is_safety and not any(('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도','강원도','강원')) for x in raw_r): continue
-                seen.add(bno); raw.append((bt, bop, it, r_str or '제한없음(공고문참조)'))
+                seen.add(bno); raw.append((bt, bop, it, r_str or '전국'))
     rows = []
     for bt, bop, it, r_str in raw[:80]:
         bno = str(it.get('bidNtceNo', ''))
@@ -112,7 +118,7 @@ def fetch_notices():
                     raw_c = next((v for k, v in d.items() if ('ClosDt' in k or 'closDt' in k or 'ClosDe' in k) and v), '')
                     cn = re.sub(r'[^0-9]', '', raw_c)
                     clse = f'{cn[:4]}-{cn[4:6]}-{cn[6:8]} {cn[8:10]}:{cn[10:12]}' if len(cn) >= 12 else (f'{cn[:4]}-{cn[4:6]}-{cn[6:8]}' if len(cn) >= 8 else (raw_c or '공고문참조'))
-                    if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
+                    if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_open(clse): continue
                     det_full, det_txt = '', f"{inst} {title} {d.get('cnstrtsiteRgnNm', '')} {d.get('areaNm', '')}"
                     try:
                         dr = SES.get(f'{URL_D}/{det_op}', params={'serviceKey': KEY, 'cntrwkNo': bno, 'dcsNo': bno, 'pblancNo': bno, 'bidPblancNo': bno, 'ntatPlanNo': bno}, timeout=8)
@@ -154,7 +160,7 @@ def fetch_openings():
         for bt, lop, bop in (('공사','getScsbidListSttusCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getScsbidListSttusServc','getBidPblancListInfoServcBsisAmount02')):
             for it in call_api(f'{URL_S}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_gw(f'{inst} {title}'): continue
+                if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_gw(f'{inst} {title}'): continue
                 seen.add(bno); cands.append((bt, bop, it))
     cands.sort(key=lambda x: str(x[2].get('rlOpengDt') or x[2].get('opengDt') or ''), reverse=True)
     rows = []
@@ -275,7 +281,7 @@ def fetch_openings():
         for bt, lop, bop in (('공사','getScsbidListSttusCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getScsbidListSttusServc','getBidPblancListInfoServcBsisAmount02')):
             for it in call_api(f'{URL_S}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-                if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_gw(f'{inst} {title}'): continue
+                if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_gw(f'{inst} {title}'): continue
                 seen.add(bno); cands.append((bt, bop, it))
     cands.sort(key=lambda x: str(x[2].get('rlOpengDt') or x[2].get('opengDt') or ''), reverse=True)
     rows = []
