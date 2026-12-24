@@ -264,6 +264,25 @@ function resetBidFilters() {
   document.getElementById('workSearchTerms').value = '전기안전관리대행,자동제어,계장,계측,전기공사,기계설비공사,계측제어';
   applyBidFilters();
 }
+function highlightNearDeadlines() {
+  const now = Date.now();
+  document.querySelectorAll('#todayBidTable tbody tr').forEach(row => {
+    const cell = row.querySelector('[data-label="마감일시"]');
+    const match = cell?.textContent.match(/(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{2}:\\d{2})(?::(\\d{2}))?/);
+    if (!match) return;
+    const deadline = Date.parse(`${match[1]}T${match[2]}:${match[3] || '00'}+09:00`);
+    const remaining = deadline - now;
+    if (!Number.isFinite(deadline) || remaining <= 0 || remaining > 86400000) return;
+    cell.classList.add('deadline-urgent');
+    if (!cell.querySelector('.deadline-urgent-label')) {
+      const label = document.createElement('small');
+      label.className = 'deadline-urgent-label';
+      label.textContent = '마감 임박 (24시간 이내)';
+      cell.appendChild(label);
+    }
+  });
+}
+highlightNearDeadlines();
 applyBidFilters();
 </script>
 """
@@ -472,12 +491,39 @@ def result_proximity(item):
     return f'{proximity:.4f}% ({difference:.4f}%p 차이)'
 
 def render_opening_results(results):
+    recommended_results = [
+        item for item in results
+        if str(item.get('추천내역') or '').strip() not in ('', '-')
+    ]
+    hit_results = [
+        item for item in recommended_results
+        if '적중' in str(item.get('적중결과') or '')
+    ]
     headers = ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '개찰예정가격', '실제 사정율', '추천 내역', '근접도', '1순위 적중')
     rows = []
     first_rank_hits = [
-        item for item in results
+        item for item in recommended_results
         if '1순위' in str(item.get('적중결과') or '') and '적중' in str(item.get('적중결과') or '')
     ]
+    near_hits = [
+        item for item in recommended_results
+        if '근접' in str(item.get('적중결과') or '')
+    ]
+    if recommended_results:
+        hit_rate = len(hit_results) / len(recommended_results) * 100
+        first_rank_rate = len(first_rank_hits) / len(recommended_results) * 100
+        summary = (
+            '<div class="recommendation-summary" aria-label="추천 적중 통계">'
+            f'<strong>개찰 완료 추천 {len(recommended_results)}건 · '
+            f'추천 적중 {len(hit_results)}건 ({hit_rate:.1f}%)</strong>'
+            f'<small>1순위 적중 {len(first_rank_hits)}건 ({first_rank_rate:.1f}%) · '
+            f'근접 {len(near_hits)}건</small></div>'
+        )
+    else:
+        summary = (
+            '<div class="recommendation-summary" aria-label="추천 적중 통계">'
+            '적중률을 계산할 개찰 완료 추천 결과가 없습니다.</div>'
+        )
     for item in first_rank_hits[:30]:
         cells = (
             item.get('개찰일시', ''),
@@ -499,7 +545,7 @@ def render_opening_results(results):
         rows.append(f'<tr><td colspan="{len(headers)}" class="empty">1순위 적중 결과가 없습니다.</td></tr>')
     ths = ''.join(f'<th>{escape(header)}</th>' for header in headers)
     return (
-        '<div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
+        summary + '<div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table></div>'
     )
 
@@ -723,6 +769,11 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 .bid-table td.action-cell{{text-align:center;white-space:nowrap}}
 .bid-table td.empty{{text-align:center;padding:24px;color:#64748b}}
 .recommendation-inline{{display:block;margin-top:3px;color:#1d4ed8;font-weight:600;white-space:normal}}
+.recommendation-summary{{margin:0 0 10px;padding:12px 14px;border-left:4px solid #2563eb;border-radius:6px;background:#eff6ff;color:#0f172a;font-size:16px;line-height:1.45}}
+.recommendation-summary strong{{display:block;font-size:18px}}
+.recommendation-summary small{{display:block;margin-top:4px;color:#475569;font-size:14px;font-weight:600}}
+.deadline-urgent{{background:#fef2f2!important;color:#991b1b!important;border-color:#ef4444!important;font-weight:800}}
+.deadline-urgent-label{{display:block;margin-top:4px;padding:2px 5px;border-radius:4px;background:#fee2e2;color:#991b1b;font-size:13px;font-weight:800}}
 #todayBidTable th:nth-child(1),#todayBidTable td:nth-child(1),
 #todayBidTable th:nth-child(2),#todayBidTable td:nth-child(2),
 #todayBidTable th:nth-child(9),#todayBidTable td:nth-child(9),
@@ -767,6 +818,9 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
   .bid-search{{display:grid;grid-template-columns:1fr;gap:8px;margin:0 0 12px}}
   .bid-search label{{display:grid;grid-template-columns:1fr;align-items:stretch}}
   .bid-search input{{width:100%;min-width:0;box-sizing:border-box}}
+  .recommendation-summary{{padding:10px 12px;font-size:15px}}
+  .recommendation-summary strong{{font-size:16px}}
+  .recommendation-summary small{{font-size:13px}}
 }}
 </style>
 </head>

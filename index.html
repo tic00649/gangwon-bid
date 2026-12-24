@@ -15,6 +15,11 @@ body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-si
 .bid-table td.action-cell{text-align:center;white-space:nowrap}
 .bid-table td.empty{text-align:center;padding:24px;color:#64748b}
 .recommendation-inline{display:block;margin-top:3px;color:#1d4ed8;font-weight:600;white-space:normal}
+.recommendation-summary{margin:0 0 10px;padding:12px 14px;border-left:4px solid #2563eb;border-radius:6px;background:#eff6ff;color:#0f172a;font-size:16px;line-height:1.45}
+.recommendation-summary strong{display:block;font-size:18px}
+.recommendation-summary small{display:block;margin-top:4px;color:#475569;font-size:14px;font-weight:600}
+.deadline-urgent{background:#fef2f2!important;color:#991b1b!important;border-color:#ef4444!important;font-weight:800}
+.deadline-urgent-label{display:block;margin-top:4px;padding:2px 5px;border-radius:4px;background:#fee2e2;color:#991b1b;font-size:13px;font-weight:800}
 #todayBidTable th:nth-child(1),#todayBidTable td:nth-child(1),
 #todayBidTable th:nth-child(2),#todayBidTable td:nth-child(2),
 #todayBidTable th:nth-child(9),#todayBidTable td:nth-child(9),
@@ -59,11 +64,15 @@ body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-si
   .bid-search{display:grid;grid-template-columns:1fr;gap:8px;margin:0 0 12px}
   .bid-search label{display:grid;grid-template-columns:1fr;align-items:stretch}
   .bid-search input{width:100%;min-width:0;box-sizing:border-box}
+  .recommendation-summary{padding:10px 12px;font-size:15px}
+  .recommendation-summary strong{font-size:16px}
+  .recommendation-summary small{font-size:13px}
 }
 </style>
 </head>
 <body>
 <h2>최근 개찰 결과 및 추천 적중</h2>
+<div class="recommendation-summary" aria-label="추천 적중 통계"><strong>개찰 완료 추천 26건 · 추천 적중 13건 (50.0%)</strong><small>1순위 적중 4건 (15.4%) · 근접 2건</small></div>
 <div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr><th>개찰일시</th><th>구분</th><th>공고명</th><th>수요기관</th><th>기초금액</th><th>개찰예정가격</th><th>실제 사정율</th><th>추천 내역</th><th>근접도</th><th>1순위 적중</th></tr></thead><tbody><tr><td data-label="개찰일시">2026-12-17 11:13:57</td><td data-label="구분">용역</td><td data-label="공고명">[1권역]영월초 외 13교 전기안전관리대행 용역 견적 제출 안내</td><td data-label="수요기관">강원특별자치도교육청 강원특별자치도영월교육지원청</td><td data-label="기초금액">35,080,000</td><td data-label="개찰예정가격">34,897,401</td><td data-label="실제 사정율">99.4795%</td><td data-label="추천 내역">1순위 30,614,945원 (99.4607%)</td><td data-label="근접도">99.9811% (0.0188%p 차이)</td><td data-label="1순위 적중">★ 1순위 사정율 적중!</td></tr><tr><td data-label="개찰일시">2026-12-07 11:45:58</td><td data-label="구분">공사</td><td data-label="공고명">강원과학고등학교 융합형 학습공간 구축 전기공사 소액수의 견적제출 안내 공고</td><td data-label="수요기관">강원특별자치도교육청 강원과학고등학교</td><td data-label="기초금액">63,520,001</td><td data-label="개찰예정가격">63,197,472</td><td data-label="실제 사정율">99.4922%</td><td data-label="추천 내역">1순위 55,435,043원 (99.4607%)</td><td data-label="근접도">99.9683% (0.0315%p 차이)</td><td data-label="1순위 적중">★ 1순위 사정율 적중!</td></tr><tr><td data-label="개찰일시">2026-12-03 15:42:42</td><td data-label="구분">공사</td><td data-label="공고명">제8-19저장고 내부통로 설치 전기 공사</td><td data-label="수요기관">국방과학연구소</td><td data-label="기초금액">208,599,999</td><td data-label="개찰예정가격">207,435,552</td><td data-label="실제 사정율">99.4418%</td><td data-label="추천 내역">1순위 182,048,956원 (99.4607%)</td><td data-label="근접도">99.9810% (0.0189%p 차이)</td><td data-label="1순위 적중">★ 1순위 사정율 적중!</td></tr><tr><td data-label="개찰일시">2026-10-20 14:33:36</td><td data-label="구분">공사</td><td data-label="공고명">급경사 결빙구간 도로열선 구축 전기공사</td><td data-label="수요기관">국방과학연구소</td><td data-label="기초금액">732,200,000</td><td data-label="개찰예정가격">728,069,502</td><td data-label="실제 사정율">99.4359%</td><td data-label="추천 내역">1순위 639,004,056원 (99.4607%)</td><td data-label="근접도">99.9751% (0.0248%p 차이)</td><td data-label="1순위 적중">★ 1순위 사정율 적중!</td></tr></tbody></table></div>
 <h2>오늘의 입찰공고</h2>
 <aside class="notice-eligibility" aria-label="공고서 참여 조건">
@@ -314,6 +323,25 @@ function resetBidFilters() {
   document.getElementById('workSearchTerms').value = '전기안전관리대행,자동제어,계장,계측,전기공사,기계설비공사,계측제어';
   applyBidFilters();
 }
+function highlightNearDeadlines() {
+  const now = Date.now();
+  document.querySelectorAll('#todayBidTable tbody tr').forEach(row => {
+    const cell = row.querySelector('[data-label="마감일시"]');
+    const match = cell?.textContent.match(/(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?/);
+    if (!match) return;
+    const deadline = Date.parse(`${match[1]}T${match[2]}:${match[3] || '00'}+09:00`);
+    const remaining = deadline - now;
+    if (!Number.isFinite(deadline) || remaining <= 0 || remaining > 86400000) return;
+    cell.classList.add('deadline-urgent');
+    if (!cell.querySelector('.deadline-urgent-label')) {
+      const label = document.createElement('small');
+      label.className = 'deadline-urgent-label';
+      label.textContent = '마감 임박 (24시간 이내)';
+      cell.appendChild(label);
+    }
+  });
+}
+highlightNearDeadlines();
 applyBidFilters();
 </script>
 
