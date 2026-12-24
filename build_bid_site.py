@@ -33,6 +33,12 @@ def get_ranges(days):
     return res
 
 FAILED = set()
+DIAG = dict()
+
+def diag(name, count=0, note=''):
+    d = DIAG.setdefault(name, {'항목': name, '건수': 0, '오류': ''})
+    d['건수'] += count
+    if note and not d['오류']: d['오류'] = note.replace(KEY or ' ', '***')[:200]
 
 def call_api(url, params, max_pages=10):
     out, op = list(), url.split('/')[-1]
@@ -40,22 +46,26 @@ def call_api(url, params, max_pages=10):
         try:
             r = SES.get(url, params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}, timeout=20)
             if r.status_code != 200:
-                print('HTTP error', op, r.status_code, flush=True); FAILED.add(op); break
-            resp = r.json().get('response') or {}
+                print('HTTP error', op, r.status_code, flush=True); diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}'); FAILED.add(op); break
+            try: resp = r.json().get('response') or {}
+            except ValueError:
+                diag(op, 0, 'JSON 아님: ' + r.text[:150]); FAILED.add(op); break
+            if not resp: diag(op, 0, '예상 밖 응답: ' + r.text[:150])
             if str((resp.get('header') or {}).get('resultCode', '')) not in ('', '00'):
-                print('API error', op, resp.get('header'), flush=True); FAILED.add(op); break
+                print('API error', op, resp.get('header'), flush=True); diag(op, 0, f"API {resp.get('header')}"); FAILED.add(op); break
             body = resp.get('body') or {}
             items = body.get('items') or list()
             if isinstance(items, dict): items = items.get('item') or [items]
             if isinstance(items, dict): items = [items]
             if not items: break
-            out.extend(items)
+            out.extend(items); diag(op, len(items))
             total = int(body.get('totalCount', len(items)))
             if len(out) >= total: break
             if p == max_pages: print('Truncated', op, total, flush=True); FAILED.add(op)
             time.sleep(0.08)
         except Exception as ex:
-            print('API fail', op, type(ex).__name__, flush=True); FAILED.add(op); break
+            print('API fail', op, type(ex).__name__, flush=True); diag(op, 0, type(ex).__name__); FAILED.add(op); break
+    diag(op)
     return out
 
 def title_match(title, bt):
@@ -104,8 +114,9 @@ def fetch_notices():
             for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}', q, 30):
                 bno, title = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', ''))
                 if not bno or bno in seen or '소방' in title or '산업안전' in title or not title_match(title, bt) or not is_open(it.get('bidClseDt')): continue
+                diag(f'{bt} 검색어·마감 통과', 1)
                 region = region_label(rgn_map.get(bno, set()))
-                if region is None: continue
+                if region is None: diag(f'{bt} 지역제한 제외', 1); continue
                 if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
                 seen.add(bno); found.append((it, region))
             for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount', q, 20):
@@ -156,6 +167,7 @@ def d2b_link(d, nego):
     return f'{base}{path}?{urlencode({**p, **extra})}' if all(p.values()) else ''
 
 UNKNOWN = list()
+UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'}
 
 def page_region(html):
     """공고 페이지의 제한지역 표(지역1~지역5). 읽지 못하면 None."""
@@ -175,12 +187,22 @@ def d2b_region(info, url):
     if area: return region_label(re.split(r'[\^,|]', area)) or '제외'
     if not url: return None
     try:
-        r = SES.get(url, timeout=20)
-        if r.status_code != 200: return None
+        if not SES.cookies: SES.get(D2B_HOME, headers=UA, timeout=20)  # 접속 세션 먼저 생성
+        r = SES.get(url, headers={**UA, 'Referer': D2B_HOME + '/peb/bid/announceList.do'}, timeout=20)
+        if r.status_code != 200:
+            diag('D2B 공고 페이지', 0, f'HTTP {r.status_code}')
+            return None
         if 'charset' not in r.headers.get('content-type', '').lower(): r.encoding = r.apparent_encoding
-        return page_region(r.text)
+        region = page_region(r.text)
+        diag('D2B 페이지 판독 성공' if region else 'D2B 페이지 판독 실패', 1)
+        if region is None:
+            text = ' '.join(re.sub(r'(?s)<(script|style)[^>]*>.*?</\1>|<[^>]+>', ' ', r.text).split())
+            i = text.find('제한지역')
+            diag('D2B 판독 실패 예시', 0, f'길이 {len(text)} | ' + text[max(i, 0):][:170])
+        return region
     except Exception as ex:
         print('D2B page fail', type(ex).__name__, flush=True)
+        diag('D2B 공고 페이지', 0, type(ex).__name__)
         return None
 
 def fetch_d2b():
@@ -342,6 +364,7 @@ def main():
     with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
         (df_c.drop(columns=list(('URL', 'D1', '상세내용')), errors='ignore') if not df_c.empty else pd.DataFrame(list(({'안내': '신규 공고 없음'},)))).to_excel(w, sheet_name='오늘의_입찰공고', index=False)
         pd.DataFrame(list(({'순위': f'{i}순위', '사정율(%)': r, '근거': m} for i, (r, m) in enumerate(t_all, 1)))).to_excel(w, sheet_name='추천사정율5선', index=False)
+        pd.DataFrame(list(DIAG.values()) or [{'항목': '기록 없음'}]).to_excel(w, sheet_name='진단', index=False)
         if UNKNOWN: pd.DataFrame(UNKNOWN).to_excel(w, sheet_name='국방_지역미확인', index=False)
         if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
     trs = ''.join(list(el('tr', ''.join(list((el('td', r['구분']), el('td', r['공고번호']), el('td', el('a', r['공고명'], f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분'] == '국방' and not r['URL'] else el('a', r['공고명'], f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"), "style='text-align:left'"), el('td', r['수요기관']), el('td', r['지역']), el('td', r['마감일시'], "style='color:#dc2626;font-weight:bold'"), el('td', f"{int(r['기초금액']):,}원" if r['기초금액'] > 0 else '미공개'), el('td', f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가'] > 0 else '-', "style='background:#eff6ff;font-weight:bold;color:#1d4ed8'")))), "style='background:#fffbeb'" if '영월' in str(r['수요기관']) + str(r['지역']) + str(r['공고명']) else '') for _, r in df_c.iterrows())) or el('tr', el('td', '조건 일치 신규 공고가 없습니다.', "colspan='8' style='padding:24px'"))
