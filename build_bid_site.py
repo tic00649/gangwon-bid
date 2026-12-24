@@ -131,8 +131,7 @@ def fetch_notices():
                             if clse == '공고문참조':
                                  dc = next(((c.text or '').strip() for c in droot.iter() if ('ClosDt' in c.tag or 'closDt' in c.tag or 'ClosDe' in c.tag) and (c.text or '').strip()), ''); dn = re.sub(r'[^0-9]', '', dc); clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]} {dn[8:10]}:{dn[10:12]}' if len(dn) >= 12 else (f'{dn[:4]}-{dn[4:6]}-{dn[6:8]}' if len(dn) >= 8 else clse)
                     except Exception: pass
-                                 dn = re.sub(r'[^0-9]', '', dc); clse = f'{dn[:4]}-{dn[4:6]}-{dn[6:8]} {dn[8:10]}:{dn[10:12]}' if len(dn) >= 12 else (f'{dn[:4]}-{dn[4:6]}-{dn[6:8]}' if len(dn) >= 8 else clse)
-
+                               
                     except Exception: pass
                     if any(b in det_txt for b in BAD_RGNS): continue
                     seen.add(bno)
