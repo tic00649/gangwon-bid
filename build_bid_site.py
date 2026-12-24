@@ -78,8 +78,9 @@ def fetch_notices():
                 inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
                 if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')): continue
                 raw_r = [x.strip() for x in (sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm',''))]) if x.strip()]
-                if raw_r:
-                    ok_r = [x for x in raw_r if ('영월' in x) or (x in ('강원특별자치도', '강원도', '강원', '전국'))]
+                is_safety = any(sk in title for sk in ('전기안전', '안전관리', '안전대행', '전기점검', '안전진단'))
+                if raw_r and not is_safety:
+                    ok_r = [x for x in raw_r if ('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도', '강원도', '강원'))]
                     if not ok_r:
                         continue
                 simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip() for x in raw_r))
