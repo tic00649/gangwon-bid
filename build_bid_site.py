@@ -1,5 +1,6 @@
 import os, re, json, time, requests, numpy as np, pandas as pd
 import xml.etree.ElementTree as ET
+from html import unescape
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlencode
 
@@ -142,15 +143,45 @@ def first(d, *keys):
 
 def d2b_link(d, nego):
     base, no, odr = D2B_HOME, d.get('pblancNo'), d.get('pblancOdr')
-    cno, org = d.get('cntrwkNo'), d.get('orntCode')
+    cno = d.get('cntrwkNo')
+    org = d.get('orntCode') or re.sub(r'[^A-Z].*', '', no or '')  # SCH0053 -> SCH
     if nego:
-        day = d.get('ntatPlanDate', '')
+        # 협상계획일이 없으면 개찰일, 견적 마감일 순으로 사용
+        day = re.sub(r'\D', '', first(d, 'ntatPlanDate', 'opengDt', 'prqudoPresentnClosDt'))[:8]
         p = {'dprt_code': org, 'anmt_numb': no, 'negn_degr': odr, 'csrt_numb': cno, 'ordr_year': (cno or '')[:4] if re.match(r'\d{4}-', cno or '') else day[:4], 'negn_pldt': day}
         path, extra = '/peb/openNego/openNegoPlanView.do', {'pageDivs': 'E', 'list_url': '/peb/bid/announceList.do'}
     else:
         p = {'dprt_code': org, 'anmt_divs': d.get('pblancSeCode'), 'anmt_numb': no, 'rqst_degr': odr, 'dcsn_numb': cno, 'rqst_year': d.get('pblancYear')}
         path, extra = '/peb/bid/announceView.do', {'lv1_divs': 'PEB', 'lv2Divs': '1', 'pageDivs': 'E1'}
     return f'{base}{path}?{urlencode({**p, **extra})}' if all(p.values()) else ''
+
+UNKNOWN = list()
+
+def page_region(html):
+    """공고 페이지의 제한지역 표(지역1~지역5). 읽지 못하면 None."""
+    text = re.sub(r'(?s)<(script|style)[^>]*>.*?</\1>|<!--.*?-->', ' ', html)
+    text = ' '.join(unescape(re.sub(r'<[^>]+>', ' ', text)).split())
+    m = re.search(r'제한\s*지역\s*((?:지역\s*[1-5]\s*)+)(.*?)(?=첨부\s*서류|문의처)', text)
+    if not m: return None
+    cells = m.group(2).strip()
+    if not cells: return '전국'
+    regs = re.findall(r'([가-힣][가-힣 ]*?)\s*\[\d+\]', cells)
+    if not regs: return None
+    return region_label(regs) or '제외'
+
+def d2b_region(info, url):
+    """반환: 표시할 지역, '제외', 또는 None(확인 불가)"""
+    area = info.get('areaLmttList', '').strip()
+    if area: return region_label(re.split(r'[\^,|]', area)) or '제외'
+    if not url: return None
+    try:
+        r = SES.get(url, timeout=20)
+        if r.status_code != 200: return None
+        if 'charset' not in r.headers.get('content-type', '').lower(): r.encoding = r.apparent_encoding
+        return page_region(r.text)
+    except Exception as ex:
+        print('D2B page fail', type(ex).__name__, flush=True)
+        return None
 
 def fetch_d2b():
     rows, seen = list(), set()
@@ -178,11 +209,13 @@ def fetch_d2b():
                 if item is not None: det = {c.tag: (c.text or '').strip() for c in item}
             except Exception as ex:
                 print('D2B fail', det_op, type(ex).__name__, flush=True)
-            if 'areaLmttList' in det:
-                region = region_label(re.split(r'[\^,|]', det['areaLmttList']))
-                if region is None: continue
-            else:
-                region = '확인필요'
+            url = d2b_link({**d, **{k: v for k, v in det.items() if v}}, 'Ntat' in op)
+            region = d2b_region({**d, **det}, url)
+            print('국방 지역', bno, title, '->', region or '확인 불가', flush=True)
+            if region == '제외': continue
+            if region is None:
+                UNKNOWN.append({'공고번호': bno, '공고명': title, '마감일시': clse, '바로가기': url or D2B_HOME})
+                continue
             n = re.sub(r'[^0-9]', '', clse)
             if len(n) >= 12: clse = f'{n[:4]}-{n[4:6]}-{n[6:8]} {n[8:10]}:{n[10:12]}'
             br = pd.to_numeric(first(d, 'baseAmnt', 'bsicExpt') or first(det, 'baseAmnt', 'bsisPreparPc', 'budgetAmount') or d.get('budgetAmount'), errors='coerce')
@@ -309,6 +342,7 @@ def main():
     with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
         (df_c.drop(columns=list(('URL', 'D1', '상세내용')), errors='ignore') if not df_c.empty else pd.DataFrame(list(({'안내': '신규 공고 없음'},)))).to_excel(w, sheet_name='오늘의_입찰공고', index=False)
         pd.DataFrame(list(({'순위': f'{i}순위', '사정율(%)': r, '근거': m} for i, (r, m) in enumerate(t_all, 1)))).to_excel(w, sheet_name='추천사정율5선', index=False)
+        if UNKNOWN: pd.DataFrame(UNKNOWN).to_excel(w, sheet_name='국방_지역미확인', index=False)
         if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
     trs = ''.join(list(el('tr', ''.join(list((el('td', r['구분']), el('td', r['공고번호']), el('td', el('a', r['공고명'], f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분'] == '국방' and not r['URL'] else el('a', r['공고명'], f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"), "style='text-align:left'"), el('td', r['수요기관']), el('td', r['지역']), el('td', r['마감일시'], "style='color:#dc2626;font-weight:bold'"), el('td', f"{int(r['기초금액']):,}원" if r['기초금액'] > 0 else '미공개'), el('td', f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가'] > 0 else '-', "style='background:#eff6ff;font-weight:bold;color:#1d4ed8'")))), "style='background:#fffbeb'" if '영월' in str(r['수요기관']) + str(r['지역']) + str(r['공고명']) else '') for _, r in df_c.iterrows())) or el('tr', el('td', '조건 일치 신규 공고가 없습니다.', "colspan='8' style='padding:24px'"))
     otrs = ''.join(list(el('tr', ''.join(list((el('td', r['개찰일시']), el('td', r['구분']), el('td', r['공고명'], "style='text-align:left'"), el('td', r['수요기관']), el('td', f"{int(r['기초금액']):,}원"), el('td', f"{int(r['개찰예정가격']):,}원"), el('td', f"{r['사정율']:.4f}%", "style='font-weight:bold'"), el('td', r.get('추천내역', '-'), "style='color:#1d4ed8;font-weight:bold'"), el('td', r.get('적중결과', '-'), "style='font-weight:bold;color:#b45309'")))), "style='background:#fef9c3'" if str(r.get('적중결과', '')).startswith('★') else ("style='background:#e0f2fe'" if str(r.get('적중결과', '')).startswith('◎') else '')) for _, r in df_o.head(25).iterrows())) or el('tr', el('td', '개찰 데이터 없음', "colspan='9' style='padding:20px'"))
