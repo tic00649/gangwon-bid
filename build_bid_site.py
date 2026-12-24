@@ -1,10 +1,10 @@
-﻿import os, re, json, time, requests, numpy as np, pandas as pd
+import os, re, json, time, requests, numpy as np, pandas as pd
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
-KEYWORDS = ('전기공사','전기설비','전기보수','전기시설','수변전','배전','전력','조명','가로등','전기안전관리','전기안전','안전관리대행','안전대행','전기점검','전기설비점검','자가용전기','전기수용설비','전기안전진단','기계설비','기계공사','설비공사','냉난방','난방','공조','환기','위생설비','위생','보일러','급탕','배관','급수','펌프','소방','시설보수')
+KEYWORDS = ('전기공사','전기설비','전기보수','전기시설','수변전','배전','전력','조명','가로등','전기안전관리','전기안전','안전관리대행','안전대행','전기점검','전기설비점검','자가용전기','전기수용설비','전기안전진단','기계설비','기계공사','설비공사','냉난방','난방','공조','환기','위생설비','위생','보일러','급탕','배관','급수','펌프','전기안전관리대행','시설보수')
 NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
 SES = requests.Session()
 URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
@@ -81,7 +81,7 @@ def fetch_notices():
                 if raw_r and not is_safety and not any(('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도','강원도','강원')) for x in raw_r): continue
                 seen.add(bno); raw.append((bt, bop, it, r_str or '제한없음(공고문참조)'))
     rows = []
-    for bt, bop, it, r_str in raw[:35]:
+    for bt, bop, it, r_str in raw[:80]:
         bno = str(it.get('bidNtceNo', ''))
         bi = next(iter(call_api(f'{URL_B}/{bop}', {'inqryDiv': '2', 'bidNtceNo': bno}, 1)), {})
         br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
