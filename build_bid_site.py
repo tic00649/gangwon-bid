@@ -230,13 +230,41 @@ def load_hist():
             pass
     return {}
 
+def load_open_hist():
+    if os.path.exists('openings_history.json'):
+        try:
+            with open('openings_history.json', 'r', encoding='utf-8') as f:
+                return pd.DataFrame(json.load(f))
+        except Exception:
+            pass
+    return pd.DataFrame()
+
+def save_open_hist(df):
+    if not df.empty:
+        df.to_json('openings_history.json', orient='records', force_ascii=False, indent=2)
+
+def is_d_minus_1(dt_str):
+    c = re.sub(r'[^0-9]', '', str(dt_str or ''))
+    try:
+        if len(c) >= 8:
+            d_close = datetime.strptime(c[:8], '%Y%m%d').date()
+            return (d_close - NOW.date()).days == 1
+    except Exception:
+        pass
+    return False
+
 def save_hist(h):
     with open('bid_history.json', 'w', encoding='utf-8') as f:
         json.dump(h, f, ensure_ascii=False, indent=2)
 
 def main():
     if not KEY: raise RuntimeError('G2B_SERVICE_KEY missing')
-    df_n, df_o = fetch_notices(), fetch_openings()
+    df_n, df_o_new = fetch_notices(), fetch_openings()
+    df_o_old = load_open_hist()
+    df_o = pd.concat([df_o_new, df_o_old], ignore_index=True) if (not df_o_new.empty or not df_o_old.empty) else pd.DataFrame()
+    if not df_o.empty:
+        df_o = df_o.drop_duplicates(subset=['개찰일시', '공고명']).sort_values('개찰일시', ascending=False).head(150).reset_index(drop=True)
+        save_open_hist(df_o)
     t_all, t_r2, t_r3 = get_top5(df_o), get_top5(df_o, 2), get_top5(df_o, 3)
     crows = []
     for _, r in df_n.iterrows():
@@ -244,7 +272,7 @@ def main():
         b_val = float(r['기초금액']) if pd.notna(r['기초금액']) else 0.0
         a_val = float(r['A값']) if pd.notna(r['A값']) else 0.0
         l_val = float(r['하한율']) if pd.notna(r['하한율']) else 88.0
-        item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':r['공고명'],'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':b_val,'하한율':l_val,'URL':r['URL']}
+        d1_flag = is_d_minus_1(r['마감일시']); disp_title = ('[내일마감·최종가] ' + r['공고명']) if d1_flag else r['공고명']; item = {'구분':r['구분'],'공고번호':r['공고번호'],'공고명':disp_title,'수요기관':r['수요기관'],'지역':r['지역'],'마감일시':r['마감일시'],'기초금액':b_val,'하한율':l_val,'URL':r['URL'],'D1':d1_flag}
         for i, (rv, _) in enumerate(rec, 1):
             raw_bid = ((b_val * rv / 100.0 - a_val) * l_val / 100.0) + a_val
             bid = int(np.ceil(raw_bid)) if (b_val > 0 and pd.notna(raw_bid)) else 0
@@ -255,7 +283,7 @@ def main():
     hist = load_hist()
     for item in crows:
         bno = str(item['공고번호'])
-        if item['기초금액'] > 0:
+        if item['기초금액'] > 0 and (item.get('D1') or bno not in hist):
             hist[bno] = {
                 '공고명': item['공고명'],
                 '기초금액': item['기초금액'],
