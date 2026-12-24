@@ -302,7 +302,7 @@ def render_today_table(df, recommendations=None):
                 f'<td data-label="{escape(headers[1])}">{escape(bno)}</td>',
                 f'<td class="title" data-label="{escape(headers[2])}">{escape(title)}{inline_recommendation}</td>',
                 f'<td data-label="{escape(headers[3])}">{escape(inst)}</td>',
-                f'<td data-label="{escape(headers[4])}">{escape(lic)}</td>',
+                f'<td class="license" data-label="{escape(headers[4])}">{escape(lic)}</td>',
                 f'<td data-label="{escape(headers[5])}">{escape(reg)}</td>',
                 f'<td class="num" data-label="{escape(headers[6])}">{fmt_num(amt)}</td>',
                 f'<td class="num" data-label="{escape(headers[7])}">{lr:.2f}%</td>',
@@ -534,13 +534,14 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 .bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:5px 4px;font-size:11px;vertical-align:middle;overflow-wrap:anywhere}}
 .bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:normal}}
 .bid-table td.num{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}
+.bid-table td.license{{font-size:10px;line-height:1.2;overflow-wrap:anywhere}}
 .bid-table td.action-cell{{text-align:center;white-space:nowrap}}
 .bid-table td.empty{{text-align:center;padding:24px;color:#64748b}}
 .recommendation-inline{{display:block;margin-top:3px;color:#1d4ed8;font-weight:600;white-space:normal}}
 #todayBidTable th:nth-child(1){{width:3%}} #todayBidTable th:nth-child(2){{width:8%}}
-#todayBidTable th:nth-child(3){{width:15%}} #todayBidTable th:nth-child(4){{width:8%}}
-#todayBidTable th:nth-child(5){{width:8%}} #todayBidTable th:nth-child(6){{width:7%}}
-#todayBidTable th:nth-child(7){{width:7%}} #todayBidTable th:nth-child(8){{width:5%}}
+#todayBidTable th:nth-child(3){{width:17%}} #todayBidTable th:nth-child(4){{width:9%}}
+#todayBidTable th:nth-child(5){{width:5%}} #todayBidTable th:nth-child(6){{width:8%}}
+#todayBidTable th:nth-child(7){{width:6%}} #todayBidTable th:nth-child(8){{width:5%}}
 #todayBidTable th:nth-child(9){{width:7%}} #todayBidTable th:nth-child(10){{width:6%}}
 #todayBidTable th:nth-child(11){{width:8%}} #todayBidTable th:nth-child(12){{width:7%}}
 #todayBidTable th:nth-child(13){{width:3%}} #todayBidTable th:nth-child(14){{width:8%}}
