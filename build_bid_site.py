@@ -1054,7 +1054,7 @@ def build_html(today_df, recommendations=None, results=None, recommendation_info
 body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-sizing:border-box;width:100%;color:#0f172a;background:#f8fafc}}
 .table-scroll{{width:100%;max-width:100%;overflow-x:auto;margin-bottom:18px}}
 .bid-list-scroll{{max-height:68vh;overflow:auto;overscroll-behavior:contain}}
-.bid-table{{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+.bid-table{{width:100%;min-width:1200px;table-layout:fixed;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
 .bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:8px 7px;font-size:16px;vertical-align:middle;overflow-wrap:anywhere}}
 .bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:normal}}
 #todayBidTable thead th{{position:sticky;top:0;z-index:3}}
@@ -1109,7 +1109,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
   .table-scroll{{overflow:visible}}
   .bid-list-scroll{{max-height:none}}
   .bid-table,.bid-table tbody,.bid-table tr,.bid-table td{{display:block}}
-  .bid-table{{table-layout:auto}}
+  .bid-table{{table-layout:auto;min-width:0}}
   .bid-table thead{{display:none}}
   .bid-table tbody{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}}
   .bid-table tr{{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden}}
