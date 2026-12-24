@@ -593,7 +593,10 @@ def build_daily_recommendations(today_df, existing_recommendations, history, as_
             previous = recommendations.get(bid_no, {})
             if rate is None:
                 rate = parse_api_number(previous.get('rate')) or DEFAULT_RECOMMENDATION_RATE
-            estimated_price = base * rate / 100
+            if a_value > 0 and base > a_value:
+                estimated_price = a_value + (base - a_value) * rate / 100
+            else:
+                estimated_price = base * rate / 100
             if a_value > 0 and estimated_price > a_value:
                 amount = a_value + (estimated_price - a_value) * lower_rate / 100
             else:
@@ -712,7 +715,7 @@ def render_today_table(df, recommendations=None):
             ]
             trs.append('<tr>' + ''.join(cells) + '</tr>')
     return (
-        '<div class="table-scroll"><table id="todayBidTable" class="bid-table">'
+        '<div class="table-scroll bid-list-scroll"><table id="todayBidTable" class="bid-table">'
         f'<thead><tr>{ths}</tr></thead>'
         f'<tbody>{"".join(trs)}</tbody>'
         '</table></div>'
@@ -1023,6 +1026,19 @@ def render_update_banner(recommendation_info=None, updated_at=None, active_types
         '</aside>'
     )
 
+def render_recommendation_method():
+    return (
+        '<details class="recommendation-method" open>'
+        '<summary>1순위 추천금액 산출 조건</summary>'
+        '<ol>'
+        '<li>전일 개찰 완료된 같은 구분(공사·용역·물품)의 예정가격 ÷ 기초금액 × 100 비율의 중앙값을 추천 사정율로 사용합니다.</li>'
+        '<li>전일 같은 구분의 자료가 없으면 최근 30일 같은 구분의 중앙값, 그마저 없으면 최근 30일 전체 중앙값을 사용합니다. 이력이 없으면 기존 공고별 추천율, 없을 경우 기본 99.4607%를 사용합니다.</li>'
+        '<li>A값이 0보다 크고 기초금액보다 작으면 예정가격 추정액 = A값 + (기초금액 − A값) × 추천 사정율 ÷ 100, 아니면 기초금액 × 추천 사정율 ÷ 100으로 계산합니다. 추천투찰가 = A값 + (예정가격 추정액 − A값) × 하한율 ÷ 100; A값이 없거나 예정가격 추정액 이하이면 예정가격 추정액 × 하한율 ÷ 100을 적용하고 원 단위 반올림합니다.</li>'
+        '<li>개찰 자료를 이용한 참고 계산이며 낙찰을 보장하지 않습니다. 공고별 참가자격은 공고서에서 별도 확인해야 합니다.</li>'
+        '</ol>'
+        '</details>'
+    )
+
 def build_html(today_df, recommendations=None, results=None, recommendation_info=None, updated_at=None):
     table_html = render_today_table(today_df, recommendations)
     results_html = render_opening_results(results or [])
@@ -1030,6 +1046,7 @@ def build_html(today_df, recommendations=None, results=None, recommendation_info
         sorted({str(value) for value in today_df['구분'].dropna()})
     ) if today_df is not None and not today_df.empty and '구분' in today_df else ()
     update_banner = render_update_banner(recommendation_info, updated_at, active_types)
+    recommendation_method = render_recommendation_method()
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -1039,9 +1056,11 @@ def build_html(today_df, recommendations=None, results=None, recommendation_info
 <style>
 body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-sizing:border-box;width:100%;color:#0f172a;background:#f8fafc}}
 .table-scroll{{width:100%;max-width:100%;overflow-x:auto;margin-bottom:18px}}
+.bid-list-scroll{{max-height:68vh;overflow:auto;overscroll-behavior:contain}}
 .bid-table{{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
 .bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:8px 7px;font-size:16px;vertical-align:middle;overflow-wrap:anywhere}}
 .bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:normal}}
+#todayBidTable thead th{{position:sticky;top:0;z-index:3}}
 .bid-table td.num{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}
 .bid-table td.license{{font-size:14px;line-height:1.4;overflow-wrap:anywhere}}
 .bid-table td.action-cell{{text-align:center;white-space:nowrap}}
@@ -1054,6 +1073,10 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 .site-update strong{{display:block;color:#0f172a;font-size:17px}}
 .site-update p{{margin:4px 0}}
 .site-update small{{display:block;color:#475569;font-size:13px}}
+.recommendation-method{{margin:0 0 14px;padding:10px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;font-size:14px;line-height:1.5}}
+.recommendation-method summary{{color:#0f172a;font-size:16px;font-weight:700;cursor:pointer}}
+.recommendation-method ol{{margin:8px 0 0;padding-left:22px}}
+.recommendation-method li{{margin:4px 0}}
 .deadline-urgent{{background:#fef2f2!important;color:#991b1b!important;border-color:#ef4444!important;font-weight:800}}
 .deadline-urgent-label{{display:block;margin-top:4px;padding:2px 5px;border-radius:4px;background:#fee2e2;color:#991b1b;font-size:13px;font-weight:800}}
 #todayBidTable th:nth-child(1),#todayBidTable td:nth-child(1),
@@ -1087,6 +1110,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 @media(max-width:760px){{
   body{{padding:8px}}
   .table-scroll{{overflow:visible}}
+  .bid-list-scroll{{max-height:none}}
   .bid-table,.bid-table tbody,.bid-table tr,.bid-table td{{display:block}}
   .bid-table{{table-layout:auto}}
   .bid-table thead{{display:none}}
@@ -1103,17 +1127,20 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
   .recommendation-summary{{padding:10px 12px;font-size:15px}}
   .recommendation-summary strong{{font-size:16px}}
   .recommendation-summary small{{font-size:13px}}
+  .recommendation-method{{padding:9px 11px;font-size:13px}}
+  .recommendation-method summary{{font-size:15px}}
 }}
 </style>
 </head>
 <body>
 {update_banner}
-<h2>최근 개찰 결과 및 추천 적중</h2>
-{results_html}
+{recommendation_method}
 <h2>오늘의 입찰공고</h2>
 {render_notice_eligibility()}
 {render_bid_search_filters()}
 {table_html}
+<h2>최근 개찰 결과 및 추천 적중</h2>
+{results_html}
 {QUAL_MODAL_ASSET}
 {render_bid_filter_script()}
 </body>
