@@ -260,7 +260,6 @@ def main():
     css = "body{font-family:'Malgun Gothic',sans-serif;background:#f1f5f9;margin:0;padding:16px;color:#1e293b}.wrap{max-width:1360px;margin:auto}.top{background:#1e3a8a;color:#fff;padding:20px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}.btn{background:#10b981;color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:13px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:16px 0}.card{background:#fff;padding:16px;border-radius:10px;border-left:4px solid #2563eb}.box{background:#fff;padding:18px;border-radius:10px;margin-bottom:18px;overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;text-align:center}th,td{padding:9px;border-bottom:1px solid #e2e8f0}th{background:#f8fafc}"
     head = el('head', el('meta','',"charset='UTF-8'")+el('meta','',"name='viewport' content='width=device-width,initial-scale=1'")+el('title','강원도 입찰 모닝 브리핑')+el('style',css))
 
-@'
 
 def fetch_openings():
     b_map = {}
