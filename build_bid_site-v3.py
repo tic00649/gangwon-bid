@@ -297,20 +297,20 @@ def render_today_table(df, recommendations=None):
                 f'onclick="openQualModal(this)">적격심사</button>'
             )
             cells = [
-                f'<td>{escape(bt)}</td>',
-                f'<td>{escape(bno)}</td>',
-                f'<td class="title">{escape(title)}{inline_recommendation}</td>',
-                f'<td>{escape(inst)}</td>',
-                f'<td>{escape(lic)}</td>',
-                f'<td>{escape(reg)}</td>',
-                f'<td class="num">{fmt_num(amt)}</td>',
-                f'<td class="num">{lr:.2f}%</td>',
-                f'<td class="num">{fmt_num(aval)}</td>',
-                f'<td class="num">{float(recommendation["rate"]):.4f}%</td>' if recommendation.get('rate') is not None else '<td class="num">-</td>',
-                f'<td class="num">{fmt_num(recommendation["amount"])}</td>' if recommendation.get('amount') is not None else '<td class="num">-</td>',
-                f'<td>{escape(due)}</td>',
-                f'<td><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
-                f'<td class="action-cell">{btn}</td>',
+                f'<td data-label="{escape(headers[0])}">{escape(bt)}</td>',
+                f'<td data-label="{escape(headers[1])}">{escape(bno)}</td>',
+                f'<td class="title" data-label="{escape(headers[2])}">{escape(title)}{inline_recommendation}</td>',
+                f'<td data-label="{escape(headers[3])}">{escape(inst)}</td>',
+                f'<td data-label="{escape(headers[4])}">{escape(lic)}</td>',
+                f'<td data-label="{escape(headers[5])}">{escape(reg)}</td>',
+                f'<td class="num" data-label="{escape(headers[6])}">{fmt_num(amt)}</td>',
+                f'<td class="num" data-label="{escape(headers[7])}">{lr:.2f}%</td>',
+                f'<td class="num" data-label="{escape(headers[8])}">{fmt_num(aval)}</td>',
+                f'<td class="num" data-label="{escape(headers[9])}">{float(recommendation["rate"]):.4f}%</td>' if recommendation.get('rate') is not None else f'<td class="num" data-label="{escape(headers[9])}">-</td>',
+                f'<td class="num" data-label="{escape(headers[10])}">{fmt_num(recommendation["amount"])}</td>' if recommendation.get('amount') is not None else f'<td class="num" data-label="{escape(headers[10])}">-</td>',
+                f'<td data-label="{escape(headers[11])}">{escape(due)}</td>',
+                f'<td data-label="{escape(headers[12])}"><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
+                f'<td class="action-cell" data-label="{escape(headers[13])}">{btn}</td>',
             ]
             trs.append('<tr>' + ''.join(cells) + '</tr>')
     return (
@@ -339,12 +339,15 @@ def render_opening_results(results):
             item.get('추천내역', '-'),
             item.get('적중결과', '-'),
         )
-        rows.append('<tr>' + ''.join(f'<td>{escape(str(value or "-"))}</td>' for value in cells) + '</tr>')
+        rows.append('<tr>' + ''.join(
+            f'<td data-label="{escape(header)}">{escape(str(value or "-"))}</td>'
+            for header, value in zip(headers, cells)
+        ) + '</tr>')
     if not rows:
         rows.append(f'<tr><td colspan="{len(headers)}" class="empty">1순위 적중 결과가 없습니다.</td></tr>')
     ths = ''.join(f'<th>{escape(header)}</th>' for header in headers)
     return (
-        '<div class="table-scroll"><table class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
+        '<div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
         + ''.join(rows) + '</tbody></table></div>'
     )
 
@@ -524,15 +527,41 @@ def build_html(today_df, recommendations=None, results=None):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>강원 입찰공고 현황</title>
 <style>
-body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;color:#0f172a;background:#f8fafc}}
-.table-scroll{{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-bottom:24px}}
-.bid-table{{width:max-content;min-width:100%;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
-.bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:8px 10px;font-size:13px;vertical-align:middle}}
-.bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:nowrap}}
-.bid-table td.num{{text-align:right;white-space:nowrap}}
+body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-sizing:border-box;width:100%;color:#0f172a;background:#f8fafc}}
+.table-scroll{{width:100%;max-width:100%;overflow-x:hidden;margin-bottom:18px}}
+.bid-table{{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+.bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:5px 4px;font-size:11px;vertical-align:middle;overflow-wrap:anywhere}}
+.bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:normal}}
+.bid-table td.num{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}
 .bid-table td.action-cell{{text-align:center;white-space:nowrap}}
 .bid-table td.empty{{text-align:center;padding:24px;color:#64748b}}
-.recommendation-inline{{display:block;margin-top:4px;color:#1d4ed8;font-weight:600;white-space:nowrap}}
+.recommendation-inline{{display:block;margin-top:3px;color:#1d4ed8;font-weight:600;white-space:normal}}
+#todayBidTable th:nth-child(1){{width:3%}} #todayBidTable th:nth-child(2){{width:8%}}
+#todayBidTable th:nth-child(3){{width:15%}} #todayBidTable th:nth-child(4){{width:8%}}
+#todayBidTable th:nth-child(5){{width:8%}} #todayBidTable th:nth-child(6){{width:7%}}
+#todayBidTable th:nth-child(7){{width:7%}} #todayBidTable th:nth-child(8){{width:5%}}
+#todayBidTable th:nth-child(9){{width:7%}} #todayBidTable th:nth-child(10){{width:6%}}
+#todayBidTable th:nth-child(11){{width:8%}} #todayBidTable th:nth-child(12){{width:7%}}
+#todayBidTable th:nth-child(13){{width:3%}} #todayBidTable th:nth-child(14){{width:8%}}
+#openingResultsTable th:nth-child(1){{width:10%}} #openingResultsTable th:nth-child(2){{width:5%}}
+#openingResultsTable th:nth-child(3){{width:24%}} #openingResultsTable th:nth-child(4){{width:15%}}
+#openingResultsTable th:nth-child(5){{width:9%}} #openingResultsTable th:nth-child(6){{width:9%}}
+#openingResultsTable th:nth-child(7){{width:7%}} #openingResultsTable th:nth-child(8){{width:12%}}
+#openingResultsTable th:nth-child(9){{width:9%}}
+@media(max-width:760px){{
+  body{{padding:8px}}
+  .table-scroll{{overflow:visible}}
+  .bid-table,.bid-table tbody,.bid-table tr,.bid-table td{{display:block}}
+  .bid-table{{table-layout:auto}}
+  .bid-table thead{{display:none}}
+  .bid-table tbody{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}}
+  .bid-table tr{{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden}}
+  .bid-table td{{display:grid;grid-template-columns:minmax(82px,32%) minmax(0,1fr);gap:8px;text-align:left!important;white-space:normal;border:0;border-bottom:1px solid #e2e8f0;padding:5px 8px;font-size:12px}}
+  .bid-table td::before{{content:attr(data-label);font-weight:600;color:#475569}}
+  .bid-table td.title{{display:block}}
+  .bid-table td.title::before{{display:block;margin-bottom:3px}}
+  .bid-table td.empty{{display:block}}
+}}
 </style>
 </head>
 <body>
