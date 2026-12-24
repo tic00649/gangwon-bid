@@ -222,6 +222,16 @@ def fmt_num(v):
     except Exception:
         return '0'
 
+def deadline_sort_key(value):
+    digits = re.sub(r'\D', '', str(value or ''))
+    if len(digits) >= 14:
+        return digits[:14]
+    if len(digits) >= 12:
+        return digits[:12] + '00'
+    if len(digits) >= 8:
+        return digits[:8] + '235959'
+    return '99999999999999'
+
 def load_report_data(path='latest_bid_report.xlsx'):
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
@@ -265,7 +275,11 @@ def render_today_table(df, recommendations=None):
             message = '오늘 진행 중인 입찰공고가 없습니다.'
         trs.append(f'<tr><td colspan="{len(headers)}" class="empty">{escape(message)}</td></tr>')
     else:
-        for _, r in df.iterrows():
+        ordered_rows = sorted(
+            df.iterrows(),
+            key=lambda item: deadline_sort_key(item[1].get('마감일시'))
+        )
+        for _, r in ordered_rows:
             amt = float(r.get('기초금액') or 0)
             lr = float(r.get('하한율') or 88.0)
             aval = float(r.get('A값') or 0)
