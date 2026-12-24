@@ -76,7 +76,7 @@ def fetch_notices():
                 bno, title = str(it.get('bidNtceNo','')), str(it.get('bidNtceNm',''))
                 inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
                 if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(it.get('bidClseDt')): continue
-                r_str = ', '.join(sorted(rgn_map.get(bno, set()))) or str(it.get('cnstrtsiteRgnNm',''))
+                raw_r = sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm',''))]; simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', x.split()[0] + ' ' + x.split()[1] if len(x.split()) >= 2 else x).strip() for x in raw_r if x.strip())); r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
                 if not is_gw(f'{inst} {r_str} {title}'): continue
                 seen.add(bno); raw.append((bt, bop, it, r_str or '공고문참조'))
     rows = []
@@ -120,7 +120,7 @@ def fetch_notices():
                     seen.add(bno)
                     b_r = pd.to_numeric(d.get('baseAmnt') or d.get('bsicExpt') or d.get('budgetAmount'), errors='coerce')
                     amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
-                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '국방전자조달','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':('https://www.d2b.go.kr/psb/bid/facilityBidList.do' if 'Fclty' in op else 'https://www.d2b.go.kr/pdb/bid/goodsBidList.do')})
+                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '국방전자조달','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':('https://www.d2b.go.kr' if 'Fclty' in op else 'https://www.d2b.go.kr')})
                     d2b_cnt += 1
         except Exception as ex:
             print('D2B ERR:', op, type(ex).__name__, flush=True)
