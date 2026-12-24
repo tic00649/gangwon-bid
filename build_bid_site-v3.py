@@ -3,6 +3,7 @@ import xml.etree.ElementTree as ET
 from html import unescape, escape
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlencode
+from openpyxl import load_workbook
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
 KW_MAP = {
@@ -134,6 +135,10 @@ def is_sidam(item):
     keys = ('bidNtceNm', 'bidMethdNm', 'cntrctCnclsMthdNm', 'sucsfbidMthdNm', 'cntrwkNm', 'bidNm', 'pblancNm', 'reprsntPrdlstNm', 'bidStle', 'cntrctMth', 'bidMth')
     return any('시담' in str(item.get(k) or '') for k in keys)
 
+def is_failed_notice(item):
+    status = str(item.get('bidNtceSttusNm') or '') + str(item.get('ntceKindNm') or '')
+    return any(word in status for word in ('취소', '유찰'))
+
 LICENSES = ('전기공사업', '기계설비', '기계가스설비')
 
 def work_match(title, bt, lic):
@@ -176,9 +181,7 @@ def fetch_notices():
             q = {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}
             for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}02', q, 30):
                 bno, title = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', ''))
-                st_txt = str(it.get('bidNtceSttusNm') or '') + str(it.get('ntceKindNm') or '')
-                if any(x in st_txt for x in ('취소', '유찰')): continue
-                if not bno or bno in seen or '소방' in title or '산업안전' in title or not work_match(title, bt, lic_map.get(bno)) or not is_open(it.get('bidClseDt')): continue
+                if is_failed_notice(it) or not bno or bno in seen or '소방' in title or '산업안전' in title or not work_match(title, bt, lic_map.get(bno)) or not is_open(it.get('bidClseDt')): continue
                 diag(f'{bt} 검색어·마감 통과', 1)
                 if is_sidam(it): diag('시담 제외', 1); continue
                 region = region_label(rgn_map.get(bno, set()))
@@ -218,10 +221,39 @@ def fmt_num(v):
     except Exception:
         return '0'
 
-def render_today_table(df):
+def load_report_data(path='latest_bid_report.xlsx'):
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        bid_sheet = workbook['오늘의_입찰공고']
+        bid_rows = bid_sheet.iter_rows(values_only=True)
+        bid_headers = next(bid_rows)
+        bid_index = {name: i for i, name in enumerate(bid_headers)}
+        recommendations = {}
+        for row in bid_rows:
+            bno = str(row[bid_index['공고번호']] or '')
+            if bno:
+                recommendations[bno] = {
+                    'rate': row[bid_index['1순위사정율']],
+                    'amount': row[bid_index['1순위투찰가']],
+                }
+
+        result_sheet = workbook['강원_개찰가이력']
+        result_rows = result_sheet.iter_rows(values_only=True)
+        result_headers = next(result_rows)
+        results = [
+            dict(zip(result_headers, row))
+            for row in result_rows
+        ]
+        return recommendations, results
+    finally:
+        workbook.close()
+
+def render_today_table(df, recommendations=None):
+    recommendations = recommendations or {}
     headers = [
         '구분', '공고번호', '공고명', '수요기관', '업종제한',
-        '지역', '기초금액', '하한율', 'A값', '마감일시', '링크', '적격심사'
+        '지역', '기초금액', '하한율', 'A값', '1순위 추천 사정율',
+        '1순위 추천 투찰가', '마감일시', '링크', '적격심사'
     ]
     ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
     trs = []
@@ -244,6 +276,7 @@ def render_today_table(df):
             reg = str(r.get('지역') or '')
             due = str(r.get('마감일시') or '')
             url = str(r.get('URL') or G2B_HOME)
+            recommendation = recommendations.get(bno, {})
             btn = (
                 f'<button type="button" class="btn-qual" '
                 f'data-bno="{escape(bno)}" '
@@ -267,6 +300,8 @@ def render_today_table(df):
                 f'<td class="num">{fmt_num(amt)}</td>',
                 f'<td class="num">{lr:.2f}%</td>',
                 f'<td class="num">{fmt_num(aval)}</td>',
+                f'<td class="num">{float(recommendation["rate"]):.4f}%</td>' if recommendation.get('rate') is not None else '<td class="num">-</td>',
+                f'<td class="num">{fmt_num(recommendation["amount"])}</td>' if recommendation.get('amount') is not None else '<td class="num">-</td>',
                 f'<td>{escape(due)}</td>',
                 f'<td><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
                 f'<td class="action-cell">{btn}</td>',
@@ -277,6 +312,30 @@ def render_today_table(df):
         f'<thead><tr>{ths}</tr></thead>'
         f'<tbody>{"".join(trs)}</tbody>'
         '</table>'
+    )
+
+def render_opening_results(results):
+    headers = ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '개찰예정가격', '실제 사정율', '추천 내역', '적중 결과')
+    rows = []
+    for item in results[:30]:
+        cells = (
+            item.get('개찰일시', ''),
+            item.get('구분', ''),
+            item.get('공고명', ''),
+            item.get('수요기관', ''),
+            fmt_num(item.get('기초금액')),
+            fmt_num(item.get('개찰예정가격')),
+            f'{float(item["사정율"]):.4f}%' if item.get('사정율') is not None else '-',
+            item.get('추천내역', '-'),
+            item.get('적중결과', '-'),
+        )
+        rows.append('<tr>' + ''.join(f'<td>{escape(str(value or "-"))}</td>' for value in cells) + '</tr>')
+    if not rows:
+        rows.append(f'<tr><td colspan="{len(headers)}" class="empty">개찰 결과가 없습니다.</td></tr>')
+    ths = ''.join(f'<th>{escape(header)}</th>' for header in headers)
+    return (
+        '<table class="bid-table"><thead><tr>' + ths + '</tr></thead><tbody>'
+        + ''.join(rows) + '</tbody></table>'
     )
 
 QUAL_MODAL_ASSET = """
@@ -445,8 +504,9 @@ function runQualJudge() {
 </script>
 """
 
-def build_html(today_df):
-    table_html = render_today_table(today_df)
+def build_html(today_df, recommendations=None, results=None):
+    table_html = render_today_table(today_df, recommendations)
+    results_html = render_opening_results(results or [])
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -466,16 +526,19 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;color:#0f172a;b
 <body>
 <h2>오늘의 입찰공고</h2>
 {table_html}
+<h2>최근 개찰 결과 및 추천 적중</h2>
+{results_html}
 {QUAL_MODAL_ASSET}
 </body>
 </html>
 """
 
 def main():
+    recommendations, results = load_report_data()
     df = fetch_notices()
     if FAILED:
         raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
-    html = build_html(df)
+    html = build_html(df, recommendations, results)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
     print('Wrote index.html', flush=True)
