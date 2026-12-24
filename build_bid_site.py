@@ -69,20 +69,20 @@ def is_d1(dt_str):
 
 def fetch_notices():
     rgn_map = {}
-    for s, e in get_ranges(14):
+    for s, e in get_ranges(30):
         for r in call_api(f'{URL_B}/getBidPblancListInfoPrtcptPsblRgn02', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
             bno, rnm = str(r.get('bidNtceNo') or ''), str(r.get('prtcptPsblRgnNm') or r.get('IncntvRgnNm') or '')
             if bno and rnm: rgn_map.setdefault(bno, set()).add(rnm)
     raw, seen = [], set()
     for bt, lop, bop in (('공사','getBidPblancListInfoCnstwk02','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getBidPblancListInfoServc02','getBidPblancListInfoServcBsisAmount02'),('물품','getBidPblancListInfoThng02','getBidPblancListInfoThngBsisAmount02')):
-        for s, e in get_ranges(14):
+        for s, e in get_ranges(30):
             for it in call_api(f'{URL_B}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
                 if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_open(it.get('bidClseDt')): continue
                 raw_r = [x.strip() for x in (sorted(rgn_map.get(bno, set())) or [str(it.get('cnstrtsiteRgnNm', ''))]) if x.strip()]
                 simp_r = sorted(set(re.sub(r'^강원특별자치도\s*|^강원도\s*', '강원 ', ' '.join(x.split()[:2])).strip() for x in raw_r))
                 r_str = ', '.join(simp_r[:4]) + (f' 외 {len(simp_r)-4}곳' if len(simp_r) > 4 else '')
-                if not is_gw(f'{inst} {r_str} {title}'): continue
+                if not is_gw(f'{inst} {r_str} {title}') and not (bt == '용역' and any(k in title for k in ('전기안전', '안전관리')) and not any(b in f'{inst} {r_str} {title}' for b in BAD_RGNS)): continue
                 is_safety = (bt == '용역')
                 if raw_r and not is_safety and not any(('영월' in x) or ('제한없음' in x) or ('전국' in x) or (x.strip() in ('강원특별자치도','강원도','강원')) for x in raw_r): continue
                 seen.add(bno); raw.append((bt, bop, it, r_str or '전국'))
@@ -160,7 +160,9 @@ def fetch_openings():
         for bt, lop, bop in (('공사','getScsbidListSttusCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getScsbidListSttusServc','getBidPblancListInfoServcBsisAmount02')):
             for it in call_api(f'{URL_S}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-                if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_gw(f'{inst} {title}'): continue
+                other_cities = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+                if not bno or bno in seen or ('소방' in title) or ('산업안전' in title) or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_gw(f'{inst} {title}'): continue
+                if any(oc in f'{inst} {title}' for oc in other_cities) and ('영월' not in f'{inst} {title}'): continue
                 seen.add(bno); cands.append((bt, bop, it))
     cands.sort(key=lambda x: str(x[2].get('rlOpengDt') or x[2].get('opengDt') or ''), reverse=True)
     rows = []
@@ -213,6 +215,9 @@ def main():
     old_o = load_json('openings_history.json', [])
     df_o = pd.concat([df_o_new, pd.DataFrame(old_o)], ignore_index=True) if (not df_o_new.empty or old_o) else pd.DataFrame()
     if not df_o.empty:
+        other_c = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+        df_o = df_o[df_o.apply(lambda r: ('소방' not in str(r['공고명'])) and ('산업안전' not in str(r['공고명'])) and any(k in str(r['공고명']) for k in KW_MAP.get(str(r['구분']), KEYWORDS)) and (not any(oc in str(r['수요기관'])+str(r['공고명']) for oc in other_c) or '영월' in str(r['수요기관'])+str(r['공고명'])), axis=1)]
+    if not df_o.empty:
         df_o = df_o.drop_duplicates(subset=['개찰일시','공고명']).sort_values('개찰일시', ascending=False).head(150).reset_index(drop=True)
         df_o.to_json('openings_history.json', orient='records', force_ascii=False, indent=2)
     t_all, t_r2, t_r3 = get_top5(df_o), get_top5(df_o, 2), get_top5(df_o, 3)
@@ -233,6 +238,9 @@ def main():
             hist[bno] = {'공고명': it['공고명'].replace('[내일마감·최종가] ', ''), '기초금액': it['기초금액'], '하한율': it['하한율'], '추천': {f'{i}순위': [it[f'{i}순위사정율'], it[f'{i}순위투찰가']] for i in range(1, 6)}}
     with open('bid_history.json', 'w', encoding='utf-8') as f: json.dump(hist, f, ensure_ascii=False, indent=2)
     hit_cnt = 0
+    if not df_o.empty:
+        other_c = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+        df_o = df_o[df_o.apply(lambda r: ('소방' not in str(r['공고명'])) and ('산업안전' not in str(r['공고명'])) and any(k in str(r['공고명']) for k in KW_MAP.get(str(r['구분']), KEYWORDS)) and (not any(oc in str(r['수요기관'])+str(r['공고명']) for oc in other_c) or '영월' in str(r['수요기관'])+str(r['공고명'])), axis=1)]
     if not df_o.empty:
         badges, rtxts = [], []
         for _, r in df_o.iterrows():
@@ -257,7 +265,10 @@ def main():
     with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
         (df_c.drop(columns=['URL','D1','상세내용'], errors='ignore') if not df_c.empty else pd.DataFrame([{'안내':'신규 공고 없음'}])).to_excel(w, sheet_name='오늘의_입찰공고', index=False)
         pd.DataFrame([{'순위':f'{i}순위','사정율(%)':r,'근거':m} for i,(r,m) in enumerate(t_all,1)]).to_excel(w, sheet_name='추천사정율5선', index=False)
-        if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
+        if not df_o.empty:
+        other_c = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+        df_o = df_o[df_o.apply(lambda r: ('소방' not in str(r['공고명'])) and ('산업안전' not in str(r['공고명'])) and any(k in str(r['공고명']) for k in KW_MAP.get(str(r['구분']), KEYWORDS)) and (not any(oc in str(r['수요기관'])+str(r['공고명']) for oc in other_c) or '영월' in str(r['수요기관'])+str(r['공고명'])), axis=1)]
+    if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
     trs = ''.join([el('tr', ''.join([el('td',r['구분']),el('td',r['공고번호']),el('td',el('a',r['공고명'],f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분']=='국방' else el('a',r['공고명'],f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"),"style='text-align:left'"),el('td',r['수요기관']),el('td',r['지역']),el('td',r['마감일시'],"style='color:#dc2626;font-weight:bold'"),el('td',f"{int(r['기초금액']):,}원" if r['기초금액']>0 else '미공개'),el('td',f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가']>0 else '-',"style='background:#eff6ff;font-weight:bold;color:#1d4ed8'")]), "style='background:#fffbeb'" if '영월' in str(r['수요기관'])+str(r['지역'])+str(r['공고명']) else '') for _, r in df_c.iterrows()]) or el('tr', el('td','조건 일치 신규 공고가 없습니다.',"colspan='9' style='padding:24px'"))
     otrs = ''.join([el('tr', ''.join([el('td',r['개찰일시']),el('td',r['구분']),el('td',r['공고명'],"style='text-align:left'"),el('td',r['수요기관']),el('td',f"{int(r['기초금액']):,}원"),el('td',f"{int(r['개찰예정가격']):,}원"),el('td',f"{r['사정율']:.4f}%","style='font-weight:bold'"),el('td',r.get('추천내역','-'),"style='color:#1d4ed8;font-weight:bold'"),el('td',r.get('적중결과','-'),"style='font-weight:bold;color:#b45309'")]), "style='background:#fef9c3'" if str(r.get('적중결과','')).startswith('★') else ("style='background:#e0f2fe'" if str(r.get('적중결과','')).startswith('◎') else '')) for _, r in df_o.head(25).iterrows()]) or el('tr', el('td','개찰 데이터 없음',"colspan='9' style='padding:20px'"))
     top1_r = t_all[0][0] if t_all else 100.22
@@ -281,7 +292,9 @@ def fetch_openings():
         for bt, lop, bop in (('공사','getScsbidListSttusCnstwk','getBidPblancListInfoCnstwkBsisAmount02'),('용역','getScsbidListSttusServc','getBidPblancListInfoServcBsisAmount02')):
             for it in call_api(f'{URL_S}/{lop}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 3):
                 bno, title, inst = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', '')), str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-                if not bno or bno in seen or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_gw(f'{inst} {title}'): continue
+                other_cities = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+                if not bno or bno in seen or ('소방' in title) or ('산업안전' in title) or not any(k in title for k in KW_MAP.get(bt, KEYWORDS)) or not is_gw(f'{inst} {title}'): continue
+                if any(oc in f'{inst} {title}' for oc in other_cities) and ('영월' not in f'{inst} {title}'): continue
                 seen.add(bno); cands.append((bt, bop, it))
     cands.sort(key=lambda x: str(x[2].get('rlOpengDt') or x[2].get('opengDt') or ''), reverse=True)
     rows = []
@@ -334,6 +347,9 @@ def main():
     old_o = load_json('openings_history.json', [])
     df_o = pd.concat([df_o_new, pd.DataFrame(old_o)], ignore_index=True) if (not df_o_new.empty or old_o) else pd.DataFrame()
     if not df_o.empty:
+        other_c = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+        df_o = df_o[df_o.apply(lambda r: ('소방' not in str(r['공고명'])) and ('산업안전' not in str(r['공고명'])) and any(k in str(r['공고명']) for k in KW_MAP.get(str(r['구분']), KEYWORDS)) and (not any(oc in str(r['수요기관'])+str(r['공고명']) for oc in other_c) or '영월' in str(r['수요기관'])+str(r['공고명'])), axis=1)]
+    if not df_o.empty:
         df_o = df_o.drop_duplicates(subset=['개찰일시','공고명']).sort_values('개찰일시', ascending=False).head(150).reset_index(drop=True)
         df_o.to_json('openings_history.json', orient='records', force_ascii=False, indent=2)
     t_all, t_r2, t_r3 = get_top5(df_o), get_top5(df_o, 2), get_top5(df_o, 3)
@@ -354,6 +370,9 @@ def main():
             hist[bno] = {'공고명': it['공고명'].replace('[내일마감·최종가] ', ''), '기초금액': it['기초금액'], '하한율': it['하한율'], '추천': {f'{i}순위': [it[f'{i}순위사정율'], it[f'{i}순위투찰가']] for i in range(1, 6)}}
     with open('bid_history.json', 'w', encoding='utf-8') as f: json.dump(hist, f, ensure_ascii=False, indent=2)
     hit_cnt = 0
+    if not df_o.empty:
+        other_c = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+        df_o = df_o[df_o.apply(lambda r: ('소방' not in str(r['공고명'])) and ('산업안전' not in str(r['공고명'])) and any(k in str(r['공고명']) for k in KW_MAP.get(str(r['구분']), KEYWORDS)) and (not any(oc in str(r['수요기관'])+str(r['공고명']) for oc in other_c) or '영월' in str(r['수요기관'])+str(r['공고명'])), axis=1)]
     if not df_o.empty:
         badges, rtxts = [], []
         for _, r in df_o.iterrows():
@@ -378,7 +397,10 @@ def main():
     with pd.ExcelWriter('latest_bid_report.xlsx', engine='openpyxl') as w:
         (df_c.drop(columns=['URL','D1','상세내용'], errors='ignore') if not df_c.empty else pd.DataFrame([{'안내':'신규 공고 없음'}])).to_excel(w, sheet_name='오늘의_입찰공고', index=False)
         pd.DataFrame([{'순위':f'{i}순위','사정율(%)':r,'근거':m} for i,(r,m) in enumerate(t_all,1)]).to_excel(w, sheet_name='추천사정율5선', index=False)
-        if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
+        if not df_o.empty:
+        other_c = ('춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','평창','정선','철원','화천','양구','인제','고성','양양')
+        df_o = df_o[df_o.apply(lambda r: ('소방' not in str(r['공고명'])) and ('산업안전' not in str(r['공고명'])) and any(k in str(r['공고명']) for k in KW_MAP.get(str(r['구분']), KEYWORDS)) and (not any(oc in str(r['수요기관'])+str(r['공고명']) for oc in other_c) or '영월' in str(r['수요기관'])+str(r['공고명'])), axis=1)]
+    if not df_o.empty: df_o.to_excel(w, sheet_name='강원_개찰가이력', index=False)
     trs = ''.join([el('tr', ''.join([el('td',r['구분']),el('td',r['공고번호']),el('td',el('a',r['공고명'],f"href='#' onclick=\"openD2B('{r['공고번호']}');return false;\"") if r['구분']=='국방' else el('a',r['공고명'],f"href='{r['URL']}' target='_blank' rel='noreferrer noopener'"),"style='text-align:left'"),el('td',r['수요기관']),el('td',r['지역']),el('td',r['마감일시'],"style='color:#dc2626;font-weight:bold'"),el('td',f"{int(r['기초금액']):,}원" if r['기초금액']>0 else '미공개'),el('td',f"{int(r['1순위투찰가']):,}원 ({r['1순위사정율']}%)" if r['1순위투찰가']>0 else '-',"style='background:#eff6ff;font-weight:bold;color:#1d4ed8'")]), "style='background:#fffbeb'" if '영월' in str(r['수요기관'])+str(r['지역'])+str(r['공고명']) else '') for _, r in df_c.iterrows()]) or el('tr', el('td','조건 일치 신규 공고가 없습니다.',"colspan='9' style='padding:24px'"))
     otrs = ''.join([el('tr', ''.join([el('td',r['개찰일시']),el('td',r['구분']),el('td',r['공고명'],"style='text-align:left'"),el('td',r['수요기관']),el('td',f"{int(r['기초금액']):,}원"),el('td',f"{int(r['개찰예정가격']):,}원"),el('td',f"{r['사정율']:.4f}%","style='font-weight:bold'"),el('td',r.get('추천내역','-'),"style='color:#1d4ed8;font-weight:bold'"),el('td',r.get('적중결과','-'),"style='font-weight:bold;color:#b45309'")]), "style='background:#fef9c3'" if str(r.get('적중결과','')).startswith('★') else ("style='background:#e0f2fe'" if str(r.get('적중결과','')).startswith('◎') else '')) for _, r in df_o.head(25).iterrows()]) or el('tr', el('td','개찰 데이터 없음',"colspan='9' style='padding:20px'"))
     top1_r = t_all[0][0] if t_all else 100.22
