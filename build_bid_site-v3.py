@@ -53,7 +53,8 @@ def call_api(url, params, max_pages=10):
                     last_error = f'HTTP {r.status_code}'
                     print('HTTP error', op, r.status_code, flush=True)
                     if attempt < 3:
-                        time.sleep(attempt * 2)
+                        retry_after = int(r.headers.get('Retry-After', '0') or 0)
+                        time.sleep(max(retry_after, 30 if r.status_code == 429 else attempt * 2))
                         continue
                     diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
                     FAILED.add(op)
@@ -95,7 +96,7 @@ def call_api(url, params, max_pages=10):
                 if p == max_pages:
                     print('Truncated', op, total, flush=True)
                     FAILED.add(op)
-                time.sleep(0.08)
+                time.sleep(0.5)
                 break
             except Exception as ex:
                 last_error = type(ex).__name__
