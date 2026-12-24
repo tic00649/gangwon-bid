@@ -119,7 +119,7 @@ def fetch_notices():
                     d = {child.tag: (child.text or '').strip() for child in item}
                     bno = d.get('cntrwkNo') or d.get('dcsNo') or d.get('pblancNo') or d.get('bidPblancNo') or ''
                     title = d.get('cntrwkNm') or d.get('bidNm') or d.get('pblancNm') or d.get('bidPblancNm') or ''
-                    inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '방위사업청(국방)'
+                    inst = d.get('cntrctInsttNm') or d.get('jrsdInsttNm') or d.get('ordInsttNm') or d.get('rqstInsttNm') or d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or next((v for k, v in d.items() if ('InsttNm' in k or 'insttNm' in k or 'Orinst' in k or 'DeptNm' in k) and v and '방위사업청' not in v), '') or '국방부(부대참조)'
                     raw_c = next((v for k, v in d.items() if ('ClosDt' in k or 'closDt' in k or 'ClosDe' in k) and v), '')
                     c_num = re.sub(r'[^0-9]', '', raw_c)
                     clse = f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]} {c_num[8:10]}:{c_num[10:12]}' if len(c_num) >= 12 else (f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]}' if len(c_num) >= 8 else (raw_c or '공고문참조'))
@@ -131,6 +131,9 @@ def fetch_notices():
                         if dr.status_code == 200:
                             droot = ET.fromstring(dr.text)
                             det_txt += ' ' + ' '.join((c.text or '').strip() for c in droot.iter() if c.text)
+                            if inst in ('방위사업청(국방)', '국방부(부대참조)', '방위사업청'):
+                                d_inst = next(((c.text or '').strip() for c in droot.iter() if ('InsttNm' in c.tag or 'insttNm' in c.tag or 'Orinst' in c.tag or 'DeptNm' in c.tag) and (c.text or '').strip() and '방위사업청' not in (c.text or '')), '')
+                                if d_inst: inst = d_inst
                             if clse == '공고문참조':
                                 dc = next(((c.text or '').strip() for c in droot.iter() if ('ClosDt' in c.tag or 'closDt' in c.tag or 'ClosDe' in c.tag) and (c.text or '').strip()), '')
                                 d_num = re.sub(r'[^0-9]', '', dc)
@@ -144,7 +147,7 @@ def fetch_notices():
                     seen.add(bno)
                     b_r = pd.to_numeric(d.get('baseAmnt') or d.get('bsicExpt') or d.get('budgetAmount'), errors='coerce')
                     amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
-                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn_label,'범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':d2b_main})
+                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn_label,'범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':'https://www.d2b.go.kr'})
                     d2b_cnt += 1
         except Exception as ex:
             print('D2B ERR:', op, type(ex).__name__, flush=True)
