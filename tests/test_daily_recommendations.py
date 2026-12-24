@@ -28,7 +28,7 @@ class DailyRecommendationTests(unittest.TestCase):
         )
 
         self.assertEqual(recommendations['TEST-1']['rate'], 99.7)
-        self.assertEqual(recommendations['TEST-1']['amount'], 87_858_640)
+        self.assertEqual(recommendations['TEST-1']['amount'], 87_856_000)
         self.assertEqual(info['yesterday_count'], 3)
         self.assertEqual(info['by_type']['공사']['source'], '전일 12-24 2건')
 
@@ -99,7 +99,7 @@ class DailyRecommendationTests(unittest.TestCase):
         self.assertIn('position:sticky;top:0', page)
         self.assertIn('.bid-list-scroll{max-height:none}', page)
         self.assertIn('recommendation-method" open', page)
-        self.assertIn('A값 + (기초금액 − A값) × 추천 사정율 ÷ 100', page)
+        self.assertIn('예정가격 추정액 = 기초금액 × 추천 사정율 ÷ 100', page)
         self.assertIn('하한율 ÷ 100', page)
 
     def test_update_banner_shows_korean_timestamp_and_data_basis(self):
