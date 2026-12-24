@@ -96,9 +96,15 @@ def fetch_notices():
         rng = 3 if any(k in inst for k in ('시','군','구','도','교육청')) else 2
         rows.append({'구분':bt,'공고번호':bno,'공고명':str(it.get('bidNtceNm','')),'수요기관':inst,'지역':r_str,'범위':rng,'기초금액':float(amt) if pd.notna(amt) else 0.0,'하한율':float(lrate),'A값':aval,'마감일시':str(it.get('bidClseDt','')),'URL':str(it.get('bidNtceDtlUrl') or 'https://g2b.go.kr')})
     d2b_base = 'https://' + 'apis.data.go.kr/1690000/BidPblancInfoService'
-    d2b_ops = ('getFcltyCmpetBidPblancList', 'getFcltyOthbcVltrnNtatPlanList', 'getDmstcCmpetBidPblancList', 'getDmstcOthbcVltrnNtatPlanList')
+    d2b_ops = (
+        ('getFcltyCmpetBidPblancList', 'getFcltyCmpetBidPblancDetail'),
+        ('getFcltyOthbcVltrnNtatPlanList', 'getFcltyOthbcVltrnNtatPlanDetail'),
+        ('getDmstcCmpetBidPblancList', 'getDmstcCmpetBidPblancDetail'),
+        ('getDmstcOthbcVltrnNtatPlanList', 'getDmstcOthbcVltrnNtatPlanDetail')
+    )
+    g2b_main = 'https://' + 'www.g2b.go.kr'
     d2b_cnt = 0
-    for op in d2b_ops:
+    for op, det_op in d2b_ops:
         try:
             q1 = {'serviceKey': KEY, 'pageNo': 1, 'numOfRows': 100}
             r1 = SES.get(f'{d2b_base}/{op}', params=q1, timeout=15)
@@ -113,14 +119,26 @@ def fetch_notices():
                     bno = d.get('cntrwkNo') or d.get('dcsNo') or d.get('pblancNo') or d.get('bidPblancNo') or ''
                     title = d.get('cntrwkNm') or d.get('bidNm') or d.get('pblancNm') or d.get('bidPblancNm') or ''
                     inst = d.get('orinstNm') or d.get('dminsttNm') or d.get('dmndInsttNm') or '방위사업청(국방)'
-                    raw_c = d.get('biddocPresentnClosDt') or d.get('estimtPresentnClosDt') or d.get('vltrnNtatPlanClosDt') or d.get('presentnClosDt') or d.get('bidPartcptRegistClosDt') or d.get('closDt') or ''; c_num = re.sub(r'[^0-9]', '', raw_c); clse = f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]} {c_num[8:10]}:{c_num[10:12]}' if len(c_num) >= 12 else (f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]}' if len(c_num) >= 8 else (raw_c or '공고문참조'))
-                    rgn = d.get('cnstrtsiteRgnNm') or d.get('areaNm') or ''
+                    raw_c = d.get('biddocPresentnClosDt') or d.get('estimtPresentnClosDt') or d.get('vltrnNtatPlanClosDt') or d.get('presentnClosDt') or d.get('bidPartcptRegistClosDt') or d.get('closDt') or ''
+                    c_num = re.sub(r'[^0-9]', '', raw_c)
+                    clse = f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]} {c_num[8:10]}:{c_num[10:12]}' if len(c_num) >= 12 else (f'{c_num[:4]}-{c_num[4:6]}-{c_num[6:8]}' if len(c_num) >= 8 else (raw_c or '공고문참조'))
                     if not bno or bno in seen or not any(k in title for k in KEYWORDS) or not is_open(clse): continue
-                    if any(bad in f'{inst} {rgn} {title}' for bad in ('제주', '경남', '경상남도', '경기도', '서울', '인천', '충청', '충남', '충북', '전라', '전남', '전북', '경북', '경상북도', '부산', '대구', '광주', '대전', '울산', '세종')): continue
+                    det_txt = f"{inst} {title} {d.get('cnstrtsiteRgnNm','')} {d.get('areaNm','')}"
+                    try:
+                        dq = {'serviceKey': KEY, 'cntrwkNo': bno, 'dcsNo': bno, 'pblancNo': bno, 'bidPblancNo': bno, 'ntatPlanNo': bno}
+                        dr = SES.get(f'{d2b_base}/{det_op}', params=dq, timeout=8)
+                        if dr.status_code == 200:
+                            droot = ET.fromstring(dr.text)
+                            det_txt += ' ' + ' '.join((c.text or '').strip() for c in droot.iter() if c.text)
+                    except Exception:
+                        pass
+                    if any(bad in det_txt for bad in ('제주', '경남', '경상남도', '경기도', '서울특별시', '인천광역시', '충청', '충남', '충북', '전라', '전남', '전북', '경북', '경상북도', '부산광역시', '대구광역시', '광주광역시', '대전광역시', '울산광역시', '세종특별자치시')):
+                        continue
+                    rgn_label = '강원' if any(g in det_txt for g in ('강원','춘천','원주','강릉','동해','태백','속초','삼척','홍천','횡성','영월','평창','정선','철원','화천','양구','인제','고성','양양')) else '전국'
                     seen.add(bno)
                     b_r = pd.to_numeric(d.get('baseAmnt') or d.get('bsicExpt') or d.get('budgetAmount'), errors='coerce')
                     amt = round(float(b_r)) if (pd.notna(b_r) and b_r > 0) else 0.0
-                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn or '국방전자조달','범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':('https://www.d2b.go.kr' if 'Fclty' in op else 'https://www.d2b.go.kr')})
+                    rows.append({'구분':'국방','공고번호':bno,'공고명':title,'수요기관':inst,'지역':rgn_label,'범위':2,'기초금액':float(amt),'하한율':87.745,'A값':0.0,'마감일시':clse,'URL':g2b_main})
                     d2b_cnt += 1
         except Exception as ex:
             print('D2B ERR:', op, type(ex).__name__, flush=True)
