@@ -367,7 +367,7 @@ def main():
     for it in crows:
         bno = str(it['공고번호'])
         if it['기초금액'] > 0 and (it.get('D1') or bno not in hist):
-            hist[bno] = {'공고명': it['공고명'].replace('[내일마감·최종가] ', ''), '기초금액': it['기초금액'], '하한율': it['하한율'], '추천': {f'{i}순위': [it[f'{i}순위사정율'], it[f'{i}순위투찰가']] for i in range(1, 6)}}
+              hist[bno] = {'공고명': it['공고명'].replace('[내일마감·최종가] ', ''), '기초금액': it['기초금액'], '하한율': it['하한율'], '추천': {f'{i}순위': [it[f'{i}순위사정율'], it[f'{i}순위투찰가']] for i in range(1, 6)}}
     with open('bid_history.json', 'w', encoding='utf-8') as f: json.dump(hist, f, ensure_ascii=False, indent=2)
     hit_cnt = 0
     if not df_o.empty:
