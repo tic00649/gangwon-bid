@@ -9,10 +9,29 @@ KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
 KW_MAP = {
     '공사': ('전기공사', '기계설비공사'),
     '용역': ('전기안전관리대행',),
-    '물품': ('자동제어', '계측제어'),
+    '물품': ('자동제어', '계측제어', '계장', '계측'),
     '국방': ('전기공사', '기계설비공사', '전기안전관리대행', '자동제어', '계측제어')
 }
 KEYWORDS = tuple(set(sum(KW_MAP.values(), ())))
+REGISTRATION_SEARCH_ALIASES = {
+    '전기공사업': ('전기공사업',),
+    '기계설비공사업': ('기계설비공사업', '기계설비가스공사업', '기계가스설비공사업'),
+}
+RELATED_SEARCH_TERMS = ('전기안전관리대행', '전기안전관리', '자동제어', '계장', '계측')
+NOTICE_BID_DEADLINE = '202612281000'
+SEOUL_JV_NOTICE_ID = 'R26BK01915517'
+NOTICE_PDF_REVIEWS = {
+    SEOUL_JV_NOTICE_ID: {
+        'status': 'verified',
+        'title': '서남센터 건조시설(대기배출시설) 개선 사업 배관 공사',
+        'institution': '서울물재생시설공단',
+        'bid_deadline': NOTICE_BID_DEADLINE,
+        'agreement_deadline': '202612271800',
+        'region_rule': '공동이행 필수: 서울 본점 업체 1개사 이상, 서울 업체 지분 49% 이상',
+        'registration_rule': '전문건설업 기계설비·가스공사업(주력분야: 기계설비공사) 또는 종합건설업 산업·환경설비공사업. 후자는 관련 전문건설업 등록기준을 충족·유지해야 함.',
+        'profile_note': '보유하신 기계설비공사업은 요건과 관련될 수 있으나, 등록증상 업종·주력분야 확인 전에는 충족을 확정할 수 없습니다. 전기안전관리대행·자동제어·계장·계측 검색어 일치는 이 등록요건을 대체하지 않습니다.',
+    },
+}
 NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
 SES = requests.Session()
 URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
@@ -139,20 +158,33 @@ def is_failed_notice(item):
     status = str(item.get('bidNtceSttusNm') or '') + str(item.get('ntceKindNm') or '')
     return any(word in status for word in ('취소', '유찰'))
 
-LICENSES = ('전기공사업', '기계설비', '기계가스설비')
-
 def work_match(title, bt, lic):
-    """공사는 업종제한이 전기공사·기계설비인 것만. 업종 정보가 없으면 제목으로 판단."""
-    if bt == '공사' and lic:
-        return any(k in ' '.join(lic).replace(' ', '') for k in LICENSES)
-    return title_match(title, bt)
+    """Match a notice when any registration or related work-search term matches."""
+    title_text = re.sub(r'[\W_]+', '', str(title)).lower()
+    lic_text = re.sub(r'[\W_]+', '', ' '.join(lic or ())).lower()
+    has_registration = any(
+        alias in lic_text
+        for aliases in REGISTRATION_SEARCH_ALIASES.values()
+        for alias in aliases
+    )
+    has_related_term = any(
+        re.sub(r'[\W_]+', '', term).lower() in title_text + lic_text
+        for term in RELATED_SEARCH_TERMS
+    )
+    return title_match(title, bt) or has_registration or has_related_term
 
 def region_label(regs):
-    """제한 없음 -> 전국, 강원 전체/영월 -> 해당 지역, 그 외 -> None(제외)"""
+    """Label unrestricted/Gangwon regions; callers mark other regions for PDF review."""
     regs = [x.strip() for x in regs if x and x.strip()]
     if not regs or any('전국' in x or '제한없음' in x.replace(' ', '') for x in regs): return '전국'
     keep = [x for x in regs if '영월' in x or x in ('강원', '강원도', '강원특별자치도')]
     return ', '.join(sorted({' '.join(x.split()[:2]) for x in keep})) or None
+
+def region_review_label(regs):
+    """Keep non-Gangwon regions visible until the notice PDF is checked for consortium exceptions."""
+    regions = sorted({x.strip() for x in regs if x and x.strip()})
+    suffix = f" ({', '.join(regions)})" if regions else ''
+    return f'확인필요{suffix}'
 
 def is_open(dt_str):
     c = re.sub(r'[^0-9]', '', str(dt_str or ''))
@@ -162,6 +194,79 @@ def is_open(dt_str):
     except ValueError:
         return False
     return False
+
+def render_notice_eligibility():
+    cards = []
+    for bno, review in NOTICE_PDF_REVIEWS.items():
+        if review.get('status') != 'verified' or not is_open(review.get('bid_deadline')):
+            continue
+        title = escape(review['title'])
+        institution = escape(review['institution'])
+        cards.append(
+            '<aside class="notice-eligibility" aria-label="공고서 참여 조건">'
+            f'<strong>{escape(bno)} · {title}</strong>'
+            f'<p>발주기관: {institution}. 일반경쟁이며, 영월 업체는 단독 참여할 수 없습니다. {escape(review["region_rule"])}.</p>'
+            f'<p>필수 등록: {escape(review["registration_rule"])}</p>'
+            f'<p>{escape(review["profile_note"])} 공동수급협정서 마감: {datetime.strptime(review["agreement_deadline"], "%Y%m%d%H%M").strftime("%Y-%m-%d %H:%M")} · 입찰 마감: {datetime.strptime(review["bid_deadline"], "%Y%m%d%H%M").strftime("%Y-%m-%d %H:%M")}.</p>'
+            '</aside>'
+        )
+    return ''.join(cards)
+
+def render_bid_search_filters():
+    return (
+        '<section class="bid-search" aria-label="공고 검색 기준">'
+        '<strong>공고 검색 기준 (각 항목 OR)</strong>'
+        '<label>보유 면허·등록 검색어 '
+        '<input id="licenseSearchTerms" type="text" value="전기공사업,기계설비공사업" '
+        'aria-label="보유 면허 및 등록 검색어"></label>'
+        '<label>관심 공종 키워드 '
+        '<input id="workSearchTerms" type="text" value="전기안전관리대행,자동제어,계장,계측,전기공사,기계설비공사,계측제어" '
+        'aria-label="관심 공종 키워드"></label>'
+        '<button type="button" onclick="applyBidFilters()">적용</button>'
+        '<button type="button" class="secondary" onclick="resetBidFilters()">초기화</button>'
+        '<small>검색어는 공고를 찾기 위한 기준입니다. 공종 키워드 일치는 법정 면허·등록 요건 충족을 뜻하지 않습니다. 지역이 “확인필요”인 공고는 변환 PDF를 공고별로 확인하세요.</small>'
+        '</section>'
+        '<p id="bidFilterEmpty" class="filter-empty" hidden>검색 조건에 맞는 공고가 없습니다.</p>'
+    )
+
+def render_bid_filter_script():
+    return """
+<script>
+function normalizeBidSearch(value) {
+  return String(value || '').replace(/[^\\uAC00-\\uD7A3A-Za-z0-9]+/g, '').toLowerCase();
+}
+function applyBidFilters() {
+  const registrations = document.getElementById('licenseSearchTerms').value
+    .split(',').map(normalizeBidSearch).filter(Boolean);
+  const keywords = document.getElementById('workSearchTerms').value
+    .split(',').map(normalizeBidSearch).filter(Boolean);
+  const rows = Array.from(document.querySelectorAll('#todayBidTable tbody tr'))
+    .filter(row => !row.querySelector('.empty'));
+  rows.forEach(row => {
+    const title = normalizeBidSearch(row.querySelector('[data-label="공고명"]')?.textContent);
+    const license = normalizeBidSearch(row.querySelector('[data-label="업종제한"]')?.textContent);
+    const registrationMatch = registrations.some(term => {
+      if (term === '기계설비공사업') {
+        return /기계설비(?:가스)?공사업|기계가스설비공사업/.test(license);
+      }
+      return license.includes(term);
+    });
+    const keywordMatch = keywords.some(term => title.includes(term) || license.includes(term));
+    const hidden = (registrations.length + keywords.length) > 0 && !registrationMatch && !keywordMatch;
+    row.hidden = hidden;
+    row.style.display = hidden ? 'none' : '';
+  });
+  const empty = document.getElementById('bidFilterEmpty');
+  if (empty) empty.hidden = rows.length === 0 || !rows.every(row => row.style.display === 'none');
+}
+function resetBidFilters() {
+  document.getElementById('licenseSearchTerms').value = '전기공사업,기계설비공사업';
+  document.getElementById('workSearchTerms').value = '전기안전관리대행,자동제어,계장,계측,전기공사,기계설비공사,계측제어';
+  applyBidFilters();
+}
+applyBidFilters();
+</script>
+"""
 
 def fetch_notices():
     rgn_map = {}
@@ -185,9 +290,13 @@ def fetch_notices():
                 if is_failed_notice(it) or not bno or bno in seen or '소방' in title or '산업안전' in title or not work_match(title, bt, lic_map.get(bno)) or not is_open(it.get('bidClseDt')): continue
                 diag(f'{bt} 검색어·마감 통과', 1)
                 if is_sidam(it): diag('시담 제외', 1); continue
-                region = region_label(rgn_map.get(bno, set()))
-                if region is None: diag(f'{bt} 지역제한 제외', 1); continue
+                regions = rgn_map.get(bno, set())
+                region = region_label(regions)
+                if region is None: region = region_review_label(regions)
                 if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
+                review = NOTICE_PDF_REVIEWS.get(bno)
+                if review and review.get('status') == 'verified':
+                    region = review['region_rule']
                 seen.add(bno); found.append((it, region))
             for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount02', q, 20):
                 basis[str(b.get('bidNtceNo', ''))] = b
@@ -197,8 +306,7 @@ def fetch_notices():
                 FAILED.discard(rgn_op)
                 again = {str(r.get('prtcptPsblRgnNm') or '') for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '2', 'bidNtceNo': bno}, 2) if str(r.get('bidNtceNo', bno)) == bno} - {''}
                 region = '확인필요' if rgn_op in FAILED else region_label(again)
-                if region is None:
-                    diag('재조회로 지역제한 제외', 1); continue
+                if region is None: region = region_review_label(again)
             bi = basis.get(bno, {})
             br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
             amt = float(br) if (pd.notna(br) and br > 0) else (round(float(pr) * 1.1) if (pd.notna(pr) and pr > 0) else 0.0)
@@ -292,6 +400,19 @@ def render_today_table(df, recommendations=None):
             due = str(r.get('마감일시') or '')
             url = str(r.get('URL') or G2B_HOME)
             recommendation = recommendations.get(bno, {})
+            review = NOTICE_PDF_REVIEWS.get(bno, {})
+            verified_note = ''
+            if review.get('status') == 'verified':
+                reg = review['region_rule']
+                verified_note = (
+                    f'<small class="review-summary">PDF 기준 등록요건: '
+                    f'{escape(review["registration_rule"])} {escape(review["profile_note"])}</small>'
+                )
+            region_review = (
+                '<small class="region-review">공고서 변환 PDF 개별 확인 필요</small>'
+                if not verified_note and ('확인필요' in reg or '확인 필요' in reg) else
+                '<small class="region-verified">공고서 변환 PDF 확인</small>' if verified_note else ''
+            )
             inline_recommendation = ''
             if recommendation.get('rate') is not None and recommendation.get('amount') is not None:
                 inline_recommendation = (
@@ -314,10 +435,10 @@ def render_today_table(df, recommendations=None):
             cells = [
                 f'<td data-label="{escape(headers[0])}">{escape(bt)}</td>',
                 f'<td data-label="{escape(headers[1])}">{escape(bno)}</td>',
-                f'<td class="title" data-label="{escape(headers[2])}">{escape(title)}{inline_recommendation}</td>',
+                f'<td class="title" data-label="{escape(headers[2])}">{escape(title)}{inline_recommendation}{verified_note}</td>',
                 f'<td data-label="{escape(headers[3])}">{escape(inst)}</td>',
                 f'<td class="license" data-label="{escape(headers[4])}">{escape(lic)}</td>',
-                f'<td data-label="{escape(headers[5])}">{escape(reg)}</td>',
+                f'<td data-label="{escape(headers[5])}">{escape(reg)}{region_review}</td>',
                 f'<td class="num" data-label="{escape(headers[6])}">{fmt_num(amt)}</td>',
                 f'<td class="num" data-label="{escape(headers[7])}">{lr:.2f}%</td>',
                 f'<td class="num" data-label="{escape(headers[8])}">{fmt_num(aval)}</td>',
@@ -593,27 +714,42 @@ def build_html(today_df, recommendations=None, results=None):
 <title>강원 입찰공고 현황</title>
 <style>
 body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-sizing:border-box;width:100%;color:#0f172a;background:#f8fafc}}
-.table-scroll{{width:100%;max-width:100%;overflow-x:hidden;margin-bottom:18px}}
+.table-scroll{{width:100%;max-width:100%;overflow-x:auto;margin-bottom:18px}}
 .bid-table{{width:100%;min-width:0;table-layout:fixed;border-collapse:collapse;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
-.bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:5px 4px;font-size:11px;vertical-align:middle;overflow-wrap:anywhere}}
+.bid-table th,.bid-table td{{border:1px solid #e2e8f0;padding:8px 7px;font-size:16px;vertical-align:middle;overflow-wrap:anywhere}}
 .bid-table th{{background:#0f172a;color:#fff;text-align:left;white-space:normal}}
 .bid-table td.num{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}
-.bid-table td.license{{font-size:10px;line-height:1.2;overflow-wrap:anywhere}}
+.bid-table td.license{{font-size:14px;line-height:1.4;overflow-wrap:anywhere}}
 .bid-table td.action-cell{{text-align:center;white-space:nowrap}}
 .bid-table td.empty{{text-align:center;padding:24px;color:#64748b}}
 .recommendation-inline{{display:block;margin-top:3px;color:#1d4ed8;font-weight:600;white-space:normal}}
-#todayBidTable th:nth-child(1){{width:3%}} #todayBidTable th:nth-child(2){{width:8%}}
-#todayBidTable th:nth-child(3){{width:17%}} #todayBidTable th:nth-child(4){{width:9%}}
-#todayBidTable th:nth-child(5){{width:5%}} #todayBidTable th:nth-child(6){{width:8%}}
-#todayBidTable th:nth-child(7){{width:6%}} #todayBidTable th:nth-child(8){{width:5%}}
-#todayBidTable th:nth-child(9){{width:7%}} #todayBidTable th:nth-child(10){{width:6%}}
-#todayBidTable th:nth-child(11){{width:8%}} #todayBidTable th:nth-child(12){{width:7%}}
-#todayBidTable th:nth-child(13){{width:3%}} #todayBidTable th:nth-child(14){{width:8%}}
-#openingResultsTable th:nth-child(1){{width:10%}} #openingResultsTable th:nth-child(2){{width:5%}}
-#openingResultsTable th:nth-child(3){{width:20%}} #openingResultsTable th:nth-child(4){{width:13%}}
-#openingResultsTable th:nth-child(5){{width:9%}} #openingResultsTable th:nth-child(6){{width:9%}}
-#openingResultsTable th:nth-child(7){{width:7%}} #openingResultsTable th:nth-child(8){{width:10%}}
-#openingResultsTable th:nth-child(9){{width:8%}} #openingResultsTable th:nth-child(10){{width:9%}}
+#todayBidTable th:nth-child(1),#todayBidTable td:nth-child(1),
+#todayBidTable th:nth-child(2),#todayBidTable td:nth-child(2),
+#todayBidTable th:nth-child(9),#todayBidTable td:nth-child(9),
+#openingResultsTable th:nth-child(2),#openingResultsTable td:nth-child(2){{display:none}}
+#todayBidTable th:nth-child(3){{width:19%}} #todayBidTable th:nth-child(4){{width:11%}}
+#todayBidTable th:nth-child(5){{width:11%}} #todayBidTable th:nth-child(6){{width:8%}}
+#todayBidTable th:nth-child(7){{width:9%}} #todayBidTable th:nth-child(8){{width:6%}}
+#todayBidTable th:nth-child(10){{width:8%}} #todayBidTable th:nth-child(11){{width:8%}}
+#todayBidTable th:nth-child(12){{width:8%}} #todayBidTable th:nth-child(13){{width:3%}}
+#todayBidTable th:nth-child(14){{width:9%}}
+#openingResultsTable th:nth-child(1){{width:11%}} #openingResultsTable th:nth-child(3){{width:22%}}
+#openingResultsTable th:nth-child(4){{width:14%}} #openingResultsTable th:nth-child(5){{width:10%}}
+#openingResultsTable th:nth-child(6){{width:10%}} #openingResultsTable th:nth-child(7){{width:8%}}
+#openingResultsTable th:nth-child(8){{width:11%}} #openingResultsTable th:nth-child(9){{width:7%}}
+#openingResultsTable th:nth-child(10){{width:7%}}
+.bid-search{{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin:-8px 0 14px;padding:12px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;font-size:14px}}
+.bid-search label{{display:flex;gap:6px;align-items:center;flex-wrap:wrap}}
+.bid-search input{{min-width:220px;max-width:100%;padding:7px 8px;border:1px solid #94a3b8;border-radius:5px;font:inherit}}
+.bid-search button{{padding:7px 12px;border:1px solid #1d4ed8;border-radius:5px;background:#1d4ed8;color:#fff;font:inherit;cursor:pointer}}
+.bid-search button.secondary{{background:#fff;color:#1d4ed8}}
+.bid-search small{{flex-basis:100%;color:#475569}}
+.filter-empty{{padding:12px;color:#64748b;text-align:center}}
+.region-review{{display:block;margin-top:4px;color:#b45309;font-weight:700}}
+.region-verified{{display:block;margin-top:4px;color:#15803d;font-weight:700}}
+.review-summary{{display:block;margin-top:6px;color:#334155;font-size:13px;line-height:1.45;white-space:normal}}
+.notice-eligibility{{display:block;margin:-8px 0 14px;padding:12px 14px;border:1px solid #f59e0b;border-left:5px solid #d97706;border-radius:8px;background:#fffbeb;font-size:14px;line-height:1.5}}
+.notice-eligibility p{{margin:6px 0 0}}
 @media(max-width:760px){{
   body{{padding:8px}}
   .table-scroll{{overflow:visible}}
@@ -622,11 +758,14 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
   .bid-table thead{{display:none}}
   .bid-table tbody{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}}
   .bid-table tr{{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden}}
-  .bid-table td{{display:grid;grid-template-columns:minmax(82px,32%) minmax(0,1fr);gap:8px;text-align:left!important;white-space:normal;border:0;border-bottom:1px solid #e2e8f0;padding:5px 8px;font-size:12px}}
+  .bid-table td{{display:grid;grid-template-columns:minmax(82px,32%) minmax(0,1fr);gap:8px;text-align:left!important;white-space:normal;border:0;border-bottom:1px solid #e2e8f0;padding:8px 9px;font-size:15px}}
   .bid-table td::before{{content:attr(data-label);font-weight:600;color:#475569}}
   .bid-table td.title{{display:block}}
   .bid-table td.title::before{{display:block;margin-bottom:3px}}
   .bid-table td.empty{{display:block}}
+  .bid-search{{display:grid;grid-template-columns:1fr;gap:8px;margin:0 0 12px}}
+  .bid-search label{{display:grid;grid-template-columns:1fr;align-items:stretch}}
+  .bid-search input{{width:100%;min-width:0;box-sizing:border-box}}
 }}
 </style>
 </head>
@@ -634,8 +773,11 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}
 <h2>오늘의 입찰공고</h2>
+{render_notice_eligibility()}
+{render_bid_search_filters()}
 {table_html}
 {QUAL_MODAL_ASSET}
+{render_bid_filter_script()}
 </body>
 </html>
 """
