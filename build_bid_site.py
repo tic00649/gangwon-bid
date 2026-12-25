@@ -1301,6 +1301,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 """
 
 def main():
+    global API_BLOCKED
     recommendations, results = load_report_data()
     df = fetch_notices()
     if FAILED:
@@ -1312,6 +1313,7 @@ def main():
         raise RuntimeError('전일 개찰자료 수집에 실패하여 기존 페이지와 추천금액을 보존합니다.')
     opening_history = merge_openings_history(load_openings_history(), yesterday_openings)
     # 180일 보충은 부가 기능이므로 실패해도 홈페이지 갱신은 계속한다
+    API_BLOCKED = False
     agencies = set(df['수요기관'].dropna().astype(str)) if not df.empty and '수요기관' in df else set()
     backfilled = backfill_openings(agencies, opening_history) if agencies else []
     FAILED.clear()
@@ -1330,6 +1332,3 @@ def main():
         f'yesterday opening records: {len(yesterday_openings)}',
         flush=True,
     )
-
-if __name__ == '__main__':
-    main()
