@@ -204,17 +204,22 @@ def work_match(title, bt, lic):
     return title_match(title, bt) or has_registration or has_related_term
 
 def region_label(regs):
-    """Label unrestricted/Gangwon regions; callers mark other regions for PDF review."""
+    """Label unrestricted or Gangwon/Yeongwol-eligible regions only."""
     regs = [x.strip() for x in regs if x and x.strip()]
-    if not regs or any('전국' in x or '제한없음' in x.replace(' ', '') for x in regs): return '전국'
+    if not regs or any('전국' in x or '제한없음' in x.replace(' ', '') for x in regs):
+        return '전국'
     keep = [x for x in regs if '영월' in x or x in ('강원', '강원도', '강원특별자치도')]
     return ', '.join(sorted({' '.join(x.split()[:2]) for x in keep})) or None
 
+
 def region_review_label(regs):
-    """Keep non-Gangwon regions visible until the notice PDF is checked for consortium exceptions."""
-    regions = sorted({x.strip() for x in regs if x and x.strip()})
-    suffix = f" ({', '.join(regions)})" if regions else ''
-    return f'확인필요{suffix}'
+    """Return None for non-Gangwon regions so they are hidden unless PDF review approves."""
+    regions = [x.strip() for x in regs if x and x.strip()]
+    if not regions:
+        return '확인필요'
+    if any('영월' in x or x in ('강원', '강원도', '강원특별자치도') for x in regions):
+        return f"확인필요 ({', '.join(sorted(set(regions)))})"
+    return None
 
 def is_open(dt_str):
     c = re.sub(r'[^0-9]', '', str(dt_str or ''))
