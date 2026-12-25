@@ -73,17 +73,18 @@ def diag(name, count=0, note=''):
 # build_bid_site.py - 수정된 핵심 함수 모음 (call_api & main)
 # GitHub의 build_bid_site.py에서 아래 두 함수(call_api, main)만 교체하여 사용하세요.
 # 전체 파일(1,320줄)의 나머지 로직은 그대로 유지됩니다.
-
+BLOCKED_OPS = set()
 def call_api(url, params, max_pages=10):
     global API_BLOCKED
-    if API_BLOCKED:
+    op = url.split('/')[-1]
+    if API_BLOCKED or op in BLOCKED_OPS:
         return []
-    out, op = list(), url.split('/')[-1]
+    out = list()
     for p in range(1, max_pages + 1):
         succeeded = False
         last_error = ''
         stop_paging = False
-        for attempt in range(1, 5):  # 최대 4회 재시도
+        for attempt in range(1, 3):  # 최대 2회만 재시도
             try:
                 r = SES.get(
                     url,
@@ -92,18 +93,23 @@ def call_api(url, params, max_pages=10):
                 )
                 if r.status_code != 200:
                     last_error = f'HTTP {r.status_code}'
-                    print('HTTP error', op, r.status_code, f'(시도 {attempt}/4)', flush=True)
+                    print('HTTP error', op, r.status_code, f'(시도 {attempt}/2)', flush=True)
                     if r.status_code == 429:
-                        retry_after = int(r.headers.get('Retry-After', '0') or 0)
-                        wait_sec = max(retry_after, 5 * (2 ** (attempt - 1)))  # 5초 -> 10초 -> 20초
-                        if attempt < 4:
-                            print(f'HTTP 429 {op}: {wait_sec}초 대기 후 재시도', flush=True)
-                            time.sleep(wait_sec)
+                        if attempt < 2:
+                            print(f'HTTP 429 {op}: 5초 대기 후 재시도', flush=True)
+                            time.sleep(5)
                             continue
-                        diag(op, 0, 'HTTP 429: 요청 제한')
+                        BLOCKED_OPS.add(op)  # 이 API만 즉시 차단
+                        diag(op, 0, 'HTTP 429: 요청 제한(해당 API 건너뜀)')
                         FAILED.add(op)
-                        break
-                    if attempt < 4:
+                        return out
+                    if attempt < 2:
+                        time.sleep(2)
+                        continue
+                    diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
+                    FAILED.add(op)
+                    break
+                    if attempt < 2:
                         time.sleep(attempt * 2)
                         continue
                     diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
