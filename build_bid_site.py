@@ -348,12 +348,12 @@ def fetch_notices():
                 region = region_label(regions)
                 if region is None: region = region_review_label(regions)
                 if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
-            review = NOTICE_PDF_REVIEWS.get(bno)
-            if review and review.get('status') == 'verified':
-                region = review['region_rule']
-            if region is None:
-                continue
-            seen.add(bno); found.append((it, region))
+                review = NOTICE_PDF_REVIEWS.get(bno)
+                if review and review.get('status') == 'verified':
+                    region = review['region_rule']
+                if region is None:
+                    continue
+                seen.add(bno); found.append((it, region))
             for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount02', q, 20):
                 basis[str(b.get('bidNtceNo', ''))] = b
         for it, region in found:
@@ -373,8 +373,7 @@ def fetch_notices():
                 if status == 'ok':
                     region = f'{label} · 확인'
                     diag('공고서 확인 완료', 1)
-              
-             else:
+                else:
                     diag('공고서 미확인', 1, evidence)
                     if region in (None, '전국', '확인필요'):
                         continue
