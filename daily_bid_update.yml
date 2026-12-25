@@ -27,7 +27,6 @@ jobs:
 
       - name: Install dependencies
         run: pip install requests pandas openpyxl numpy pypdf olefile
-
       - name: Run bid briefing generator
         env:
           G2B_SERVICE_KEY: ${{ secrets.G2B_SERVICE_KEY }}
