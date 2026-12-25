@@ -331,9 +331,11 @@ def fetch_notices():
         for it, region in found:
             bno = str(it.get('bidNtceNo', ''))
             if region in ('전국', '확인필요'):
+                before = set(FAILED)
                 FAILED.discard(rgn_op)
                 again = {str(r.get('prtcptPsblRgnNm') or '') for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '2', 'bidNtceNo': bno}, 2) if str(r.get('bidNtceNo', bno)) == bno} - {''}
                 region = '확인필요' if rgn_op in FAILED else region_label(again)
+                FAILED.clear(); FAILED.update(before)
                 if region is None: region = region_review_label(again)
             if NOTICE_PDF_REVIEWS.get(bno, {}).get('status') != 'verified':
                 status, label, evidence = review_notice(it, SES)
@@ -1287,6 +1289,8 @@ def main():
     recommendations, results = load_report_data()
     df = fetch_notices()
     if FAILED:
+        for name in sorted(FAILED):
+            print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
         raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
     yesterday_openings = fetch_yesterday_openings()
     if FAILED:
