@@ -1332,3 +1332,5 @@ def main():
         f'yesterday opening records: {len(yesterday_openings)}',
         flush=True,
     )
+if __name__ == '__main__':
+    main()
