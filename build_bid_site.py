@@ -70,6 +70,10 @@ def diag(name, count=0, note=''):
     d['건수'] += count
     if note and not d['오류']: d['오류'] = note.replace(KEY or ' ', '***')[:200]
 
+# build_bid_site.py - 수정된 핵심 함수 모음 (call_api & main)
+# GitHub의 build_bid_site.py에서 아래 두 함수(call_api, main)만 교체하여 사용하세요.
+# 전체 파일(1,320줄)의 나머지 로직은 그대로 유지됩니다.
+
 def call_api(url, params, max_pages=10):
     global API_BLOCKED
     if API_BLOCKED:
@@ -79,28 +83,37 @@ def call_api(url, params, max_pages=10):
         succeeded = False
         last_error = ''
         stop_paging = False
-        for attempt in range(1, 4):
+        for attempt in range(1, 5):  # 최대 4회 재시도
             try:
-                r = SES.get(url, params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params}, timeout=15)
+                r = SES.get(
+                    url,
+                    params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params},
+                    timeout=20,
+                )
                 if r.status_code != 200:
                     last_error = f'HTTP {r.status_code}'
-                    print('HTTP error', op, r.status_code, flush=True)
+                    print('HTTP error', op, r.status_code, f'(시도 {attempt}/4)', flush=True)
                     if r.status_code == 429:
-                        API_BLOCKED = True
+                        retry_after = int(r.headers.get('Retry-After', '0') or 0)
+                        wait_sec = max(retry_after, 5 * (2 ** (attempt - 1)))  # 5초 -> 10초 -> 20초
+                        if attempt < 4:
+                            print(f'HTTP 429 {op}: {wait_sec}초 대기 후 재시도', flush=True)
+                            time.sleep(wait_sec)
+                            continue
                         diag(op, 0, 'HTTP 429: 요청 제한')
                         FAILED.add(op)
                         break
-                    if attempt < 3:
-                        retry_after = int(r.headers.get('Retry-After', '0') or 0)
-                        time.sleep(max(retry_after, attempt * 2))
+                    if attempt < 4:
+                        time.sleep(attempt * 2)
                         continue
                     diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
                     FAILED.add(op)
                     break
-                try: resp = r.json().get('response') or {}
+                try:
+                    resp = r.json().get('response') or {}
                 except ValueError:
                     last_error = 'JSON 아님'
-                    if attempt < 3:
+                    if attempt < 4:
                         time.sleep(attempt * 2)
                         continue
                     diag(op, 0, 'JSON 아님: ' + r.text[:150])
@@ -120,12 +133,15 @@ def call_api(url, params, max_pages=10):
                 succeeded = True
                 body = resp.get('body') or {}
                 items = body.get('items') or list()
-                if isinstance(items, dict): items = items.get('item') or [items]
-                if isinstance(items, dict): items = [items]
+                if isinstance(items, dict):
+                    items = items.get('item') or [items]
+                if isinstance(items, dict):
+                    items = [items]
                 if not items:
                     stop_paging = True
                     break
-                out.extend(items); diag(op, len(items))
+                out.extend(items)
+                diag(op, len(items))
                 total = int(body.get('totalCount', len(items)))
                 if len(out) >= total:
                     stop_paging = True
@@ -134,18 +150,17 @@ def call_api(url, params, max_pages=10):
                 if p == max_pages:
                     print('Truncated', op, total, flush=True)
                     FAILED.add(op)
-                time.sleep(0.5)
+                time.sleep(0.3)  # 연속 요청 간 0.3초 대기
                 break
             except Exception as ex:
                 last_error = type(ex).__name__
-                if attempt < 3:
+                if attempt < 4:
                     print('API retry', op, attempt, last_error, flush=True)
                     time.sleep(attempt * 2)
                     continue
                 print('API fail', op, last_error, flush=True)
                 diag(op, 0, last_error)
                 FAILED.add(op)
-                API_BLOCKED = True
         if stop_paging:
             break
         if not succeeded and last_error:
