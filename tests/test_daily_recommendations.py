@@ -104,6 +104,8 @@ class DailyRecommendationTests(unittest.TestCase):
         self.assertIn('recommendation-method" open', page)
         self.assertIn('예정가격 추정액 = 기초금액 × 추천 사정율 ÷ 100', page)
         self.assertIn('하한율 ÷ 100', page)
+        self.assertIn('추천율 보정은 실제 추천과 1순위 결과가 충분히 쌓인 뒤 검증합니다', page)
+        self.assertIn('공고서(변환 PDF) 확인 현황: 0/0건 완료', page)
         self.assertIn('<script src="excel_export.js" defer></script>', page)
 
     def test_bid_row_has_inference_download_next_to_notice_link(self):
@@ -127,17 +129,52 @@ class DailyRecommendationTests(unittest.TestCase):
         )
 
         self.assertLess(table.index('<th>링크</th>'), table.index('<th>추론근거</th>'))
-        self.assertLess(table.index('<th>추론근거</th>'), table.index('<th>적격심사</th>'))
+        self.assertLess(table.index('<th>추론근거</th>'), table.index('<th>공고서 확인</th>'))
+        self.assertLess(table.index('<th>공고서 확인</th>'), table.index('<th>적격심사</th>'))
         self.assertIn('class="btn-inference"', table)
+        self.assertIn('notice-pdf-pending', table)
         self.assertIn('data-bid-no="TEST-EXCEL"', table)
         self.assertIn('data-recommended-rate="99.5000"', table)
         self.assertIn('data-recommendation-source="최근 30일 공사 6건"', table)
+
+    def test_notice_pdf_summary_counts_only_explicitly_verified_documents(self):
+        bid_numbers = pd.DataFrame({
+            '공고번호': [site.SEOUL_JV_NOTICE_ID, 'PENDING-1', 'PENDING-1'],
+        })
+
+        summary = site.render_notice_pdf_summary(bid_numbers)
+
+        self.assertIn('1/2건 완료', summary)
+        self.assertIn('미확인 1건', summary)
+        self.assertIn('참가자격을 아직 검토하지 않았습니다', summary)
+
+    def test_verified_notice_row_is_marked_complete(self):
+        bid = pd.DataFrame([{
+            '구분': '공사',
+            '공고번호': site.SEOUL_JV_NOTICE_ID,
+            '공고명': '서남센터 건조시설(대기배출시설) 개선 사업 배관 공사',
+            '수요기관': '서울물재생시설공단',
+            '업종제한': '기계설비ㆍ가스공사업/6202',
+            '지역': '확인필요',
+            '기초금액': 1_155_764_000,
+            '하한율': 88.75,
+            'A값': 0,
+            '마감일시': '2026-12-28 10:00:00',
+            'URL': 'https://example.test/verified',
+        }])
+
+        table = site.render_today_table(bid)
+
+        self.assertIn('notice-pdf-verified">PDF 확인완료</span>', table)
+        self.assertIn('서울 업체 지분 49% 이상', table)
 
     def test_static_page_loads_the_inference_exporter(self):
         page = Path(site.__file__).with_name('index.html').read_text(encoding='utf-8')
 
         self.assertIn('<script src="excel_export.js" defer></script>', page)
         self.assertIn('.btn-inference', page)
+        self.assertIn('.notice-pdf-pending', page)
+        self.assertIn('변환 PDF 확인 전까지 미확인', page)
 
     def test_update_banner_shows_korean_timestamp_and_data_basis(self):
         banner = site.render_update_banner(

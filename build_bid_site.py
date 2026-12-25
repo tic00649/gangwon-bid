@@ -231,7 +231,7 @@ def render_bid_search_filters():
         'aria-label="관심 공종 키워드"></label>'
         '<button type="button" onclick="applyBidFilters()">적용</button>'
         '<button type="button" class="secondary" onclick="resetBidFilters()">초기화</button>'
-        '<small>검색어는 공고를 찾기 위한 기준입니다. 공종 키워드 일치는 법정 면허·등록 요건 충족을 뜻하지 않습니다. 지역이 “확인필요”인 공고는 변환 PDF를 공고별로 확인하세요.</small>'
+        '<small>모든 공고의 참가자격은 변환 PDF 확인 전까지 미확인입니다. 각 행의 “보기”에서 공고서 PDF를 확인하세요. 확인 완료는 실제 공고서 검토 기록이 있는 공고에만 표시합니다. 공종 키워드 일치는 법정 면허·등록 요건 충족을 뜻하지 않습니다.</small>'
         '</section>'
         '<p id="bidFilterEmpty" class="filter-empty" hidden>검색 조건에 맞는 공고가 없습니다.</p>'
     )
@@ -635,7 +635,8 @@ def render_today_table(df, recommendations=None, recommendation_sources=None):
     headers = [
         '구분', '공고번호', '공고명', '수요기관', '업종제한',
         '지역', '기초금액', '하한율', 'A값', '1순위 추천 사정율',
-        '1순위 추천 투찰가', '마감일시', '링크', '추론근거', '적격심사'
+        '1순위 추천 투찰가', '마감일시', '링크', '추론근거',
+        '공고서 확인', '적격심사'
     ]
     ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
     trs = []
@@ -664,8 +665,9 @@ def render_today_table(df, recommendations=None, recommendation_sources=None):
             url = str(r.get('URL') or G2B_HOME)
             recommendation = recommendations.get(bno, {})
             review = NOTICE_PDF_REVIEWS.get(bno, {})
+            pdf_verified = review.get('status') == 'verified'
             verified_note = ''
-            if review.get('status') == 'verified':
+            if pdf_verified:
                 reg = review['region_rule']
                 verified_note = (
                     f'<small class="review-summary">PDF 기준 등록요건: '
@@ -673,8 +675,14 @@ def render_today_table(df, recommendations=None, recommendation_sources=None):
                 )
             region_review = (
                 '<small class="region-review">공고서 변환 PDF 개별 확인 필요</small>'
-                if not verified_note and ('확인필요' in reg or '확인 필요' in reg) else
+                if not pdf_verified and ('확인필요' in reg or '확인 필요' in reg) else
                 '<small class="region-verified">공고서 변환 PDF 확인</small>' if verified_note else ''
+            )
+            pdf_status = (
+                '<span class="notice-pdf-status notice-pdf-verified">PDF 확인완료</span>'
+                if pdf_verified else
+                '<span class="notice-pdf-status notice-pdf-pending" title="공고서 원문 PDF 미검토">'
+                '미확인</span>'
             )
             inline_recommendation = ''
             if recommendation.get('rate') is not None and recommendation.get('amount') is not None:
@@ -732,7 +740,8 @@ def render_today_table(df, recommendations=None, recommendation_sources=None):
                 f'<td data-label="{escape(headers[11])}">{escape(due)}</td>',
                 f'<td data-label="{escape(headers[12])}"><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
                 f'<td class="action-cell" data-label="{escape(headers[13])}">{inference_button}</td>',
-                f'<td class="action-cell" data-label="{escape(headers[14])}">{btn}</td>',
+                f'<td class="notice-pdf-status-cell" data-label="{escape(headers[14])}">{pdf_status}</td>',
+                f'<td class="action-cell" data-label="{escape(headers[15])}">{btn}</td>',
             ]
             trs.append('<tr>' + ''.join(cells) + '</tr>')
     return (
@@ -740,6 +749,25 @@ def render_today_table(df, recommendations=None, recommendation_sources=None):
         f'<thead><tr>{ths}</tr></thead>'
         f'<tbody>{"".join(trs)}</tbody>'
         '</table></div>'
+    )
+
+def render_notice_pdf_summary(df):
+    bid_numbers = {
+        str(value).strip()
+        for value in (df['공고번호'].dropna() if df is not None and not df.empty and '공고번호' in df else [])
+        if str(value).strip()
+    }
+    verified = sum(
+        1 for bid_number in bid_numbers
+        if NOTICE_PDF_REVIEWS.get(bid_number, {}).get('status') == 'verified'
+    )
+    pending = len(bid_numbers) - verified
+    return (
+        '<aside id="noticePdfReviewSummary" class="notice-pdf-summary" '
+        'aria-label="공고서 PDF 확인 현황">'
+        f'<strong>공고서(변환 PDF) 확인 현황: {verified}/{len(bid_numbers)}건 완료</strong>'
+        f'<span>미확인 {pending}건은 참가자격을 아직 검토하지 않았습니다. 각 공고의 “보기”에서 PDF를 확인하고, 실제 검토 기록이 등록된 경우에만 완료로 표시합니다.</span>'
+        '</aside>'
     )
 
 def result_proximity(item):
@@ -1055,7 +1083,7 @@ def render_recommendation_method():
         '<li>전일 개찰 완료된 같은 구분(공사·용역·물품)의 예정가격 ÷ 기초금액 × 100 비율의 중앙값을 추천 사정율로 사용합니다.</li>'
         '<li>전일 같은 구분의 자료가 없으면 최근 30일 같은 구분의 중앙값, 그마저 없으면 최근 30일 전체 중앙값을 사용합니다. 이력이 없으면 기존 공고별 추천율, 없을 경우 기본 99.4607%를 사용합니다.</li>'
         '<li>예정가격 추정액 = 기초금액 × 추천 사정율 ÷ 100입니다. 투찰 추천가는 A값이 예정가격 추정액보다 작으면 A값 + (예정가격 추정액 − A값) × 하한율 ÷ 100, A값이 없거나 예정가격 추정액 이상이면 예정가격 추정액 × 하한율 ÷ 100으로 계산하고 원 단위 반올림합니다.</li>'
-        '<li>개찰 자료를 이용한 참고 계산이며 낙찰을 보장하지 않습니다. 공고별 참가자격은 공고서에서 별도 확인해야 합니다.</li>'
+        '<li>개찰 자료를 이용한 참고 계산이며 낙찰을 보장하지 않습니다. 추천율 보정은 실제 추천과 1순위 결과가 충분히 쌓인 뒤 검증합니다. 공고별 참가자격은 변환 PDF를 확인하기 전까지 미확인입니다.</li>'
         '</ol>'
         '</details>'
     )
@@ -1065,6 +1093,7 @@ def build_html(today_df, recommendations=None, results=None, recommendation_info
     table_html = render_today_table(
         today_df, recommendations, recommendation_info.get('by_type', {})
     )
+    notice_pdf_summary = render_notice_pdf_summary(today_df)
     results_html = render_opening_results(results or [])
     active_types = tuple(
         sorted({str(value) for value in today_df['구분'].dropna()})
@@ -1113,11 +1142,18 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 #todayBidTable th:nth-child(5){{width:12%}} #todayBidTable th:nth-child(6){{width:8%}}
 #todayBidTable th:nth-child(7){{width:10%}} #todayBidTable th:nth-child(8){{width:7%}}
 #todayBidTable th:nth-child(12){{width:9%}} #todayBidTable th:nth-child(13){{width:4%}}
-#todayBidTable th:nth-child(14){{width:9%}} #todayBidTable th:nth-child(15){{width:8%}}
+#todayBidTable th:nth-child(14){{width:8%}} #todayBidTable th:nth-child(15){{width:8%}}
+#todayBidTable th:nth-child(16){{width:6%}}
 .btn-inference{{padding:5px 9px;border:1px solid #0f766e;border-radius:6px;background:#0f766e;color:#fff;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}}
 .btn-inference:hover{{background:#115e59}}
 .btn-inference:disabled{{opacity:.65;cursor:wait}}
 .inference-unavailable{{color:#64748b;font-size:12px}}
+.notice-pdf-summary{{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin:0 0 10px;padding:10px 12px;border:1px solid #f59e0b;border-left:5px solid #d97706;border-radius:7px;background:#fffbeb;color:#78350f;font-size:14px;line-height:1.45}}
+.notice-pdf-summary strong{{font-size:15px}}
+.notice-pdf-status-cell{{text-align:center}}
+.notice-pdf-status{{display:inline-block;padding:3px 6px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap}}
+.notice-pdf-pending{{background:#fff7ed;color:#b45309}}
+.notice-pdf-verified{{background:#f0fdf4;color:#15803d}}
 #openingResultsTable th:nth-child(1){{width:11%}} #openingResultsTable th:nth-child(3){{width:22%}}
 #openingResultsTable th:nth-child(4){{width:14%}} #openingResultsTable th:nth-child(5){{width:10%}}
 #openingResultsTable th:nth-child(6){{width:10%}} #openingResultsTable th:nth-child(7){{width:8%}}
@@ -1166,6 +1202,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 <h2>오늘의 입찰공고</h2>
 {render_notice_eligibility()}
 {render_bid_search_filters()}
+{notice_pdf_summary}
 {table_html}
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}

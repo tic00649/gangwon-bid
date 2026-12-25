@@ -86,6 +86,86 @@
     });
   }
 
+  function ensureNoticePdfReviewColumn() {
+    const table = document.getElementById(TABLE_ID);
+    if (!table || !table.tHead || !table.tHead.rows.length) return;
+    const header = table.tHead.rows[0];
+    const inferenceIndex = Array.from(header.cells).findIndex(function (cell) {
+      return cell.textContent.trim() === '추론근거';
+    });
+    if (inferenceIndex < 0) return;
+
+    let reviewIndex = Array.from(header.cells).findIndex(function (cell) {
+      return cell.textContent.trim() === '공고서 확인';
+    });
+    if (reviewIndex < 0) {
+      const reviewHeader = document.createElement('th');
+      reviewHeader.textContent = '공고서 확인';
+      header.insertBefore(reviewHeader, header.cells[inferenceIndex + 1] || null);
+      reviewIndex = inferenceIndex + 1;
+    }
+
+    const verifiedNumbers = new Set(Array.from(
+      document.querySelectorAll('.notice-eligibility strong')
+    ).map(function (item) {
+      return item.textContent.split('·')[0].trim();
+    }).filter(Boolean));
+    const noticeNumbers = new Set();
+    const verifiedRows = new Set();
+    const rows = Array.from(table.tBodies[0] ? table.tBodies[0].rows : [])
+      .filter(function (row) { return !row.querySelector('.empty'); });
+
+    rows.forEach(function (row, index) {
+      const bidNo = readCell(row, LABELS.bidNo) || 'row-' + index;
+      const cell = Array.from(row.cells).find(function (item) {
+        return item.dataset.label === '공고서 확인';
+      }) || document.createElement('td');
+      const verified = verifiedNumbers.has(bidNo) ||
+        Boolean(cell.querySelector('.notice-pdf-verified'));
+      let badge = cell.querySelector('.notice-pdf-status');
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'notice-pdf-status';
+        cell.appendChild(badge);
+      }
+      cell.dataset.label = '공고서 확인';
+      cell.className = 'notice-pdf-status-cell';
+      cell.title = verified ? '공고서 변환 PDF 확인 완료' : '공고서 원문 PDF 미검토';
+      badge.className = 'notice-pdf-status ' +
+        (verified ? 'notice-pdf-verified' : 'notice-pdf-pending');
+      badge.textContent = verified ? 'PDF 확인완료' : '미확인';
+      if (!cell.parentElement) {
+        row.insertBefore(cell, row.cells[reviewIndex] || null);
+      }
+      noticeNumbers.add(bidNo);
+      if (verified) verifiedRows.add(bidNo);
+    });
+
+    let summary = document.getElementById('noticePdfReviewSummary');
+    if (!summary) {
+      summary = document.createElement('aside');
+      summary.id = 'noticePdfReviewSummary';
+      summary.className = 'notice-pdf-summary';
+      summary.setAttribute('aria-label', '공고서 PDF 확인 현황');
+      const tableContainer = table.closest('.table-scroll') || table;
+      tableContainer.parentNode.insertBefore(summary, tableContainer);
+    }
+    let heading = summary.querySelector('strong');
+    if (!heading) {
+      heading = document.createElement('strong');
+      summary.appendChild(heading);
+    }
+    let detail = summary.querySelector('span');
+    if (!detail) {
+      detail = document.createElement('span');
+      summary.appendChild(detail);
+    }
+    heading.textContent = '공고서(변환 PDF) 확인 현황: ' +
+      verifiedRows.size + '/' + noticeNumbers.size + '건 완료';
+    detail.textContent = '미확인 ' + (noticeNumbers.size - verifiedRows.size) +
+      '건은 참가자격을 아직 검토하지 않았습니다. 각 공고의 “보기”에서 PDF를 확인하고, 실제 검토 기록이 등록된 경우에만 완료로 표시합니다.';
+  }
+
   function classifyWork(title, license) {
     const noticeText = normalize(title + license);
     return WORK_GROUPS.find(function (group) {
@@ -465,6 +545,7 @@
 
   function init() {
     ensureInferenceColumn();
+    ensureNoticePdfReviewColumn();
     document.addEventListener('click', function (event) {
       const button = event.target.closest('.btn-inference');
       if (button) download(button);
