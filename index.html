@@ -28,6 +28,10 @@ body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-si
 .recommendation-method summary{color:#0f172a;font-size:16px;font-weight:700;cursor:pointer}
 .recommendation-method ol{margin:8px 0 0;padding-left:22px}
 .recommendation-method li{margin:4px 0}
+.btn-inference{padding:5px 9px;border:1px solid #0f766e;border-radius:6px;background:#0f766e;color:#fff;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+.btn-inference:hover{background:#115e59}
+.btn-inference:disabled{opacity:.65;cursor:wait}
+.inference-unavailable{color:#64748b;font-size:12px}
 .deadline-urgent{background:#fef2f2!important;color:#991b1b!important;border-color:#ef4444!important;font-weight:800}
 .deadline-urgent-label{display:block;margin-top:4px;padding:2px 5px;border-radius:4px;background:#fee2e2;color:#991b1b;font-size:13px;font-weight:800}
 #todayBidTable th:nth-child(1),#todayBidTable td:nth-child(1),
@@ -36,11 +40,11 @@ body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-si
 #todayBidTable th:nth-child(10),#todayBidTable td:nth-child(10),
 #todayBidTable th:nth-child(11),#todayBidTable td:nth-child(11),
 #openingResultsTable th:nth-child(2),#openingResultsTable td:nth-child(2){display:none}
-#todayBidTable th:nth-child(3){width:23%} #todayBidTable th:nth-child(4){width:13%}
-#todayBidTable th:nth-child(5){width:13%} #todayBidTable th:nth-child(6){width:9%}
-#todayBidTable th:nth-child(7){width:11%} #todayBidTable th:nth-child(8){width:7%}
-#todayBidTable th:nth-child(12){width:10%} #todayBidTable th:nth-child(13){width:4%}
-#todayBidTable th:nth-child(14){width:10%}
+#todayBidTable th:nth-child(3){width:21%} #todayBidTable th:nth-child(4){width:12%}
+#todayBidTable th:nth-child(5){width:12%} #todayBidTable th:nth-child(6){width:8%}
+#todayBidTable th:nth-child(7){width:10%} #todayBidTable th:nth-child(8){width:7%}
+#todayBidTable th:nth-child(12){width:9%} #todayBidTable th:nth-child(13){width:4%}
+#todayBidTable th:nth-child(14){width:9%} #todayBidTable th:nth-child(15){width:8%}
 #openingResultsTable th:nth-child(1){width:11%} #openingResultsTable th:nth-child(3){width:22%}
 #openingResultsTable th:nth-child(4){width:14%} #openingResultsTable th:nth-child(5){width:10%}
 #openingResultsTable th:nth-child(6){width:10%} #openingResultsTable th:nth-child(7){width:8%}
@@ -363,6 +367,6 @@ function highlightNearDeadlines() {
 highlightNearDeadlines();
 applyBidFilters();
 </script>
-
+<script src="excel_export.js" defer></script>
 </body>
 </html>
