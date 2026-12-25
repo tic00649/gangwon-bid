@@ -198,6 +198,8 @@
     const group = classifyWork(notice.title, notice.license);
     const matches = allHistory.filter(function (item) {
       if (String(item['구분'] || '') !== notice.type || !parseNumber(item['사정율'])) return false;
+      // 같은 발주처(수요기관)의 개찰 이력만 사용
+      if (!normalize(notice.institution) || normalize(item['수요기관']) !== normalize(notice.institution)) return false;
       if (!group) return true;
       const openingText = normalize(item['공고명']);
       return group.history.some(function (term) {
@@ -346,7 +348,7 @@
     const items = selected.items;
     const dateRange = items.length
       ? items[0].date + ' ~ ' + items[items.length - 1].date
-      : '같은 유형의 개찰 이력이 없습니다.';
+      : '동일 발주처의 개찰 이력이 없습니다.';
     const summaryRows = [
       ['항목', '공고 분석값', '산출 근거'],
       ['공고번호', notice.bidNo, '나라장터 공고 식별자'],
@@ -360,12 +362,12 @@
       ['A값 (원)', notice.aValue, '공고에 표시된 A값'],
       ['현재 추천 사정율 (%)', notice.recommendedRate, sourceText || '페이지 추천 기준 안내 참조'],
       ['현재 추천 투찰가 (원)', notice.recommendedAmount, '사이트의 참고 추천값이며 낙찰을 보장하지 않습니다.'],
-      ['표본 선택 기준', selected.group, '구분과 공고명·업종제한의 공종 키워드를 기준으로 개찰 이력을 선별'],
+      ['표본 선택 기준', selected.group, '수요기관이 같고 구분·공종 키워드가 맞는 개찰 이력만 선별'],
       ['개찰 표본 수', items.length, '사이트의 최근 개찰 이력 파일 중 선택한 표본'],
       ['분석 기간', dateRange, '개찰일 기준 최근 180일 보관 이력 범위'],
       ['이동평균', '5건 단순 이동평균', '현재 건과 직전 4건의 실제 사정율 평균. 첫 4개 표본은 공란.'],
       ['선형 추세선', '실제 사정율 시리즈에 추가', '과거 개찰 기록의 시각화이며 미래 낙찰률 예측이나 보장이 아닙니다.'],
-      ['자료 기준', '최근 개찰 이력', '개찰일이 오래된 순서로 정렬. 공고 자체와 무관한 동일 유형·공종 과거 공고가 포함될 수 있습니다.']
+      ['자료 기준', '최근 개찰 이력', '개찰일이 오래된 순서로 정렬. 동일 발주처의 과거 공고만 포함합니다.']
     ];
     const openingRows = [['개찰일시', '구분', '과거 공고번호', '과거 공고명', '수요기관', '기초금액 (원)', '개찰예정가격 (원)', '실제 사정율 (%)', '5건 이동평균 (%)']]
       .concat(items.map(function (item) {

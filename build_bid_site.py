@@ -6,6 +6,8 @@ from statistics import median
 from urllib.parse import unquote, urlencode
 from openpyxl import load_workbook
 
+from notice_review import review_notice
+
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
 KW_MAP = {
     '공사': ('전기공사', '기계설비공사'),
@@ -333,6 +335,16 @@ def fetch_notices():
                 again = {str(r.get('prtcptPsblRgnNm') or '') for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '2', 'bidNtceNo': bno}, 2) if str(r.get('bidNtceNo', bno)) == bno} - {''}
                 region = '확인필요' if rgn_op in FAILED else region_label(again)
                 if region is None: region = region_review_label(again)
+            if NOTICE_PDF_REVIEWS.get(bno, {}).get('status') != 'verified':
+                status, label, evidence = review_notice(it, SES)
+                if status == 'no':
+                    DIAG[f'공고서 타지역 제외 {bno}'] = {'항목': f'공고서 타지역 제외 {bno}', '건수': 1, '오류': evidence[:300]}
+                    continue
+                if status == 'ok':
+                    region = f'{label} · 확인'
+                    diag('공고서 확인 완료', 1)
+                else:
+                    diag('공고서 미확인', 1, evidence)
             bi = basis.get(bno, {})
             br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
             amt = float(br) if (pd.notna(br) and br > 0) else (round(float(pr) * 1.1) if (pd.notna(pr) and pr > 0) else 0.0)
@@ -344,6 +356,8 @@ def fetch_notices():
             aval = sum(float(v) for v in vals if pd.notna(v) and v > 0)
             inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
             rows.append({'구분': bt, '공고번호': bno, '공고명': str(it.get('bidNtceNm', '')), '수요기관': inst, '업종제한': ', '.join(sorted(lic_map.get(bno, set())))[:150] or '확인 필요', '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2, '기초금액': amt, '하한율': float(lr), 'A값': aval, '마감일시': str(it.get('bidClseDt', '')), 'URL': str(it.get('bidNtceDtlUrl') or G2B_HOME), '상세내용': ''})
+    for name, d in DIAG.items():  # 공고서 확인 결과를 실행 기록에 남김
+        if name.startswith('공고서'): print(name, d['건수'], d['오류'], flush=True)
     df = pd.DataFrame(rows)
     if df.empty: return df
     df['yw'] = df.apply(lambda x: 0 if '영월' in str(x['수요기관']) + str(x['지역']) + str(x['공고명']) else 1, axis=1)
@@ -460,7 +474,7 @@ def fetch_yesterday_openings(target_date=None):
                 if candidate_opened_at and candidate_opened_at.date() != target_date:
                     continue
                 base = parse_api_number(candidate.get('bssamt'))
-                estimated = parse_api_number(candidate.get('presmptPrce'))
+                estimated = parse_api_number(candidate.get('plnprc'))
                 if base and estimated and base > 0 and estimated > 0:
                     detail = (base, estimated)
                     break
@@ -479,6 +493,47 @@ def fetch_yesterday_openings(target_date=None):
                 '개찰예정가격': estimated,
                 '사정율': round(estimated / base * 100, 4),
             })
+    return records
+
+BACKFILL_DAYS = 180
+BACKFILL_MAX_DETAILS = 400  # 한 번 실행당 상세 조회 상한(하루 호출 한도 보호)
+BACKFILL_TERMS = ('전기', '기계', '냉난방', '냉온수', '배관', '환기', '보일러', '계측', '계장', '제어')
+
+def backfill_openings(agencies, history, days=BACKFILL_DAYS, max_details=BACKFILL_MAX_DETAILS):
+    """오늘 공고의 발주처에 대해 과거 개찰자료를 최신순으로 모은다. 저장된 건은 건너뛴다."""
+    norm = lambda v: re.sub(r'\s+', '', str(v or ''))
+    wanted = {norm(a) for a in agencies} - {''}
+    known = {(str(x.get('공고번호') or ''), str(x.get('공고차수') or '')) for x in history}
+    records, used, end = [], 0, NOW.date() - timedelta(days=1)
+    first_day = NOW.date() - timedelta(days=days)
+    while wanted and end >= first_day and used < max_details and not API_BLOCKED:
+        start = max(end - timedelta(days=6), first_day)
+        for bid_type, (suffix, detail_operation) in OPENING_ENDPOINTS.items():
+            items = call_api(f'{URL_S}/getOpengResultListInfo{suffix}', {
+                'inqryDiv': '3', 'inqryBgnDt': start.strftime('%Y%m%d0000'), 'inqryEndDt': end.strftime('%Y%m%d2359')}, 40)
+            for item in items:
+                bid_no, order = str(item.get('bidNtceNo') or ''), str(item.get('bidNtceOrd') or '')
+                title = str(item.get('bidNtceNm') or '')
+                agency = str(item.get('dminsttNm') or item.get('ntceInsttNm') or '')
+                opened_at = parse_opening_datetime(item.get('opengDt'))
+                if (not bid_no or not opened_at or (bid_no, order) in known or norm(agency) not in wanted
+                        or not any(k in title for k in BACKFILL_TERMS)
+                        or str(item.get('progrsDivCdNm') or '') not in ('', '개찰완료')
+                        or used >= max_details):
+                    continue
+                known.add((bid_no, order))
+                used += 1
+                for row in call_api(f'{URL_S}/{detail_operation}', {'inqryDiv': '2', 'bidNtceNo': bid_no, 'bidNtceOrd': order or '000'}, 2):
+                    if str(row.get('bidNtceNo') or bid_no) != bid_no or str(row.get('bidNtceOrd') or order) != (order or str(row.get('bidNtceOrd') or '')):
+                        continue
+                    base, price = parse_api_number(row.get('bssamt')), parse_api_number(row.get('plnprc'))
+                    if base and price and base > 0 and price > 0:
+                        records.append({'공고번호': bid_no, '공고차수': order, '개찰일시': opened_at.strftime('%Y-%m-%d %H:%M:%S'),
+                                        '구분': bid_type, '공고명': title, '수요기관': agency, '기초금액': base,
+                                        '개찰예정가격': price, '사정율': round(price / base * 100, 4)})
+                        break
+        end = start - timedelta(days=1)
+    print(f'개찰 이력 보충: 상세 조회 {used}건, 저장 {len(records)}건', flush=True)
     return records
 
 def load_openings_history(path='openings_history.json'):
@@ -543,10 +598,10 @@ def save_openings_history(history, path='openings_history.json'):
         )
         history_file.write('[\n' + ',\n'.join(records) + '\n]\n' if history else '[]\n')
 
-def recommendation_rate_for(bid_type, history, as_of_date):
+def recommendation_rate_for(bid_type, history, as_of_date, institution=''):
     previous_day = as_of_date - timedelta(days=1)
     recent_start = as_of_date - timedelta(days=30)
-    samples = []
+    samples, agency = [], []
     for item in history:
         opened_at = parse_opening_datetime(item.get('개찰일시'))
         rate = parse_api_number(item.get('사정율'))
@@ -556,6 +611,12 @@ def recommendation_rate_for(bid_type, history, as_of_date):
         ):
             continue
         samples.append((opened_at.date(), str(item.get('구분') or ''), rate))
+        if (institution and str(item.get('수요기관') or '').replace(' ', '') == institution.replace(' ', '')
+                and str(item.get('구분') or '') == bid_type):
+            agency.append(rate)
+
+    if agency:  # 동일 발주처 이력이 있으면 우선 사용
+        return median(agency), f'동일 발주처 {len(agency)}건', len(agency)
 
     yesterday = [rate for day, kind, rate in samples if day == previous_day and kind == bid_type]
     if yesterday:
@@ -593,6 +654,9 @@ def build_daily_recommendations(today_df, existing_recommendations, history, as_
             if not bid_no or not base or base <= 0:
                 continue
             rate, _, _ = rates.get(bid_type, (None, '', 0))
+            institution = str(row.get('수요기관') or '')
+            if institution and bid_type in rates:
+                rate, _, _ = recommendation_rate_for(bid_type, history, as_of_date, institution)
             previous = recommendations.get(bid_no, {})
             if rate is None:
                 rate = parse_api_number(previous.get('rate')) or DEFAULT_RECOMMENDATION_RATE
@@ -684,6 +748,8 @@ def render_today_table(df, recommendations=None, recommendation_sources=None):
             pdf_status = (
                 '<span class="notice-pdf-status notice-pdf-verified">PDF 확인완료</span>'
                 if pdf_verified else
+                '<span class="notice-pdf-status notice-pdf-verified" title="공고서 지역 문구 자동 판정">확인</span>'
+                if '· 확인' in reg else
                 '<span class="notice-pdf-status notice-pdf-pending" title="공고서 원문 PDF 미검토">'
                 '미확인</span>'
             )
@@ -763,6 +829,7 @@ def render_notice_pdf_summary(df):
     verified = sum(
         1 for bid_number in bid_numbers
         if NOTICE_PDF_REVIEWS.get(bid_number, {}).get('status') == 'verified'
+        or (df['지역'][df['공고번호'].astype(str).str.strip() == bid_number].astype(str).str.contains('· 확인').any() if '지역' in df else False)
     )
     pending = len(bid_numbers) - verified
     return (
@@ -1225,7 +1292,12 @@ def main():
     if FAILED:
         raise RuntimeError('전일 개찰자료 수집에 실패하여 기존 페이지와 추천금액을 보존합니다.')
     opening_history = merge_openings_history(load_openings_history(), yesterday_openings)
-    if yesterday_openings:
+    # 180일 보충은 부가 기능이므로 실패해도 홈페이지 갱신은 계속한다
+    agencies = set(df['수요기관'].dropna().astype(str)) if not df.empty and '수요기관' in df else set()
+    backfilled = backfill_openings(agencies, opening_history) if agencies else []
+    FAILED.clear()
+    opening_history = merge_openings_history(opening_history, backfilled)
+    if yesterday_openings or backfilled:
         save_openings_history(opening_history)
     recommendations, recommendation_info = build_daily_recommendations(
         df, recommendations, opening_history

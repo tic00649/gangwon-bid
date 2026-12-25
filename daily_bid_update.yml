@@ -1,0 +1,41 @@
+name: Daily Gangwon Bid Briefing Update
+
+on:
+  schedule:
+    - cron: '0 22 * * *' # Daily at 07:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gangwon-bid-update
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pandas openpyxl numpy pypdf olefile
+
+      - name: Run bid briefing generator
+        env:
+          G2B_SERVICE_KEY: ${{ secrets.G2B_SERVICE_KEY }}
+        run: python build_bid_site.py
+
+      - name: Commit and push generated files
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add index.html latest_bid_report.xlsx bid_history.json openings_history.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update daily bid briefing" && git pull --rebase origin main && git push)
