@@ -1,6 +1,7 @@
 import unittest
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pandas as pd
@@ -190,6 +191,23 @@ class DailyRecommendationTests(unittest.TestCase):
         self.assertIn('마지막 업데이트: 2026-12-25 07:00 KST', banner)
         self.assertIn('전일(2026-12-24) 개찰 예정가격 자료 2건 반영', banner)
         self.assertIn('공사: 전일 12-24 2건', banner)
+
+    def test_opening_history_is_saved_compactly_without_losing_records(self):
+        history = [
+            {'공고번호': 'R26TEST', '개찰일시': '2026-12-24 10:00:00', '사정율': 99.1234},
+            {'공고명': '문자열 내부 공백은 유지합니다'},
+        ]
+        expected = '[\n' + ',\n'.join(
+            site.json.dumps(item, ensure_ascii=False, separators=(',', ':'))
+            for item in history
+        ) + '\n]\n'
+
+        with TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / 'openings_history.json'
+            site.save_openings_history(history, output)
+
+            self.assertEqual(output.read_text(encoding='utf-8'), expected)
+            self.assertEqual(site.load_openings_history(output), history)
 
 
 if __name__ == '__main__':

@@ -537,8 +537,11 @@ def merge_openings_history(existing, fresh, as_of_date=None):
 
 def save_openings_history(history, path='openings_history.json'):
     with open(path, 'w', encoding='utf-8') as history_file:
-        json.dump(history, history_file, ensure_ascii=False, indent=2)
-        history_file.write('\n')
+        records = (
+            json.dumps(item, ensure_ascii=False, separators=(',', ':'))
+            for item in history
+        )
+        history_file.write('[\n' + ',\n'.join(records) + '\n]\n' if history else '[]\n')
 
 def recommendation_rate_for(bid_type, history, as_of_date):
     previous_day = as_of_date - timedelta(days=1)
