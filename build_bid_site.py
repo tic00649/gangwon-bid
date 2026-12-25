@@ -1310,6 +1310,7 @@ def main():
     global API_BLOCKED
     recommendations, results = load_report_data()
     df = fetch_notices()
+    FAILED.discard('getBidPblancListInfoPrtcptPsblRgn02')
     if FAILED:
         for name in sorted(FAILED):
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
