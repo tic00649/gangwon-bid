@@ -629,12 +629,13 @@ def build_daily_recommendations(today_df, existing_recommendations, history, as_
         'by_type': by_type,
     }
 
-def render_today_table(df, recommendations=None):
+def render_today_table(df, recommendations=None, recommendation_sources=None):
     recommendations = recommendations or {}
+    recommendation_sources = recommendation_sources or {}
     headers = [
         '구분', '공고번호', '공고명', '수요기관', '업종제한',
         '지역', '기초금액', '하한율', 'A값', '1순위 추천 사정율',
-        '1순위 추천 투찰가', '마감일시', '링크', '적격심사'
+        '1순위 추천 투찰가', '마감일시', '링크', '추론근거', '적격심사'
     ]
     ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
     trs = []
@@ -681,6 +682,28 @@ def render_today_table(df, recommendations=None):
                     f'<small class="recommendation-inline">1순위 추천 '
                     f'{float(recommendation["rate"]):.4f}% · {fmt_num(recommendation["amount"])}원</small>'
                 )
+            recommended_rate = (
+                f'{float(recommendation["rate"]):.4f}'
+                if recommendation.get('rate') is not None else ''
+            )
+            recommended_amount = (
+                f'{float(recommendation["amount"]):.0f}'
+                if recommendation.get('amount') is not None else ''
+            )
+            recommendation_source = str(
+                (recommendation_sources.get(bt) or {}).get('source') or ''
+            )
+            inference_button = (
+                f'<button type="button" class="btn-inference" '
+                f'data-bid-no="{escape(bno)}" data-type="{escape(bt)}" '
+                f'data-title="{escape(title)}" data-institution="{escape(inst)}" '
+                f'data-license="{escape(lic)}" data-region="{escape(reg)}" '
+                f'data-base="{amt:.0f}" data-lower-rate="{lr:.3f}" '
+                f'data-a-value="{aval:.0f}" data-recommended-rate="{recommended_rate}" '
+                f'data-recommended-amount="{recommended_amount}" '
+                f'data-recommendation-source="{escape(recommendation_source)}" '
+                f'data-deadline="{escape(due)}">추론</button>'
+            )
             btn = (
                 f'<button type="button" class="btn-qual" '
                 f'data-bno="{escape(bno)}" '
@@ -708,7 +731,8 @@ def render_today_table(df, recommendations=None):
                 f'<td class="num" data-label="{escape(headers[10])}">{fmt_num(recommendation["amount"])}</td>' if recommendation.get('amount') is not None else f'<td class="num" data-label="{escape(headers[10])}">-</td>',
                 f'<td data-label="{escape(headers[11])}">{escape(due)}</td>',
                 f'<td data-label="{escape(headers[12])}"><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
-                f'<td class="action-cell" data-label="{escape(headers[13])}">{btn}</td>',
+                f'<td class="action-cell" data-label="{escape(headers[13])}">{inference_button}</td>',
+                f'<td class="action-cell" data-label="{escape(headers[14])}">{btn}</td>',
             ]
             trs.append('<tr>' + ''.join(cells) + '</tr>')
     return (
@@ -1037,7 +1061,10 @@ def render_recommendation_method():
     )
 
 def build_html(today_df, recommendations=None, results=None, recommendation_info=None, updated_at=None):
-    table_html = render_today_table(today_df, recommendations)
+    recommendation_info = recommendation_info or {}
+    table_html = render_today_table(
+        today_df, recommendations, recommendation_info.get('by_type', {})
+    )
     results_html = render_opening_results(results or [])
     active_types = tuple(
         sorted({str(value) for value in today_df['구분'].dropna()})
@@ -1082,11 +1109,15 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 #todayBidTable th:nth-child(10),#todayBidTable td:nth-child(10),
 #todayBidTable th:nth-child(11),#todayBidTable td:nth-child(11),
 #openingResultsTable th:nth-child(2),#openingResultsTable td:nth-child(2){{display:none}}
-#todayBidTable th:nth-child(3){{width:23%}} #todayBidTable th:nth-child(4){{width:13%}}
-#todayBidTable th:nth-child(5){{width:13%}} #todayBidTable th:nth-child(6){{width:9%}}
-#todayBidTable th:nth-child(7){{width:11%}} #todayBidTable th:nth-child(8){{width:7%}}
-#todayBidTable th:nth-child(12){{width:10%}} #todayBidTable th:nth-child(13){{width:4%}}
-#todayBidTable th:nth-child(14){{width:10%}}
+#todayBidTable th:nth-child(3){{width:21%}} #todayBidTable th:nth-child(4){{width:12%}}
+#todayBidTable th:nth-child(5){{width:12%}} #todayBidTable th:nth-child(6){{width:8%}}
+#todayBidTable th:nth-child(7){{width:10%}} #todayBidTable th:nth-child(8){{width:7%}}
+#todayBidTable th:nth-child(12){{width:9%}} #todayBidTable th:nth-child(13){{width:4%}}
+#todayBidTable th:nth-child(14){{width:9%}} #todayBidTable th:nth-child(15){{width:8%}}
+.btn-inference{{padding:5px 9px;border:1px solid #0f766e;border-radius:6px;background:#0f766e;color:#fff;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}}
+.btn-inference:hover{{background:#115e59}}
+.btn-inference:disabled{{opacity:.65;cursor:wait}}
+.inference-unavailable{{color:#64748b;font-size:12px}}
 #openingResultsTable th:nth-child(1){{width:11%}} #openingResultsTable th:nth-child(3){{width:22%}}
 #openingResultsTable th:nth-child(4){{width:14%}} #openingResultsTable th:nth-child(5){{width:10%}}
 #openingResultsTable th:nth-child(6){{width:10%}} #openingResultsTable th:nth-child(7){{width:8%}}
@@ -1140,6 +1171,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 {results_html}
 {QUAL_MODAL_ASSET}
 {render_bid_filter_script()}
+<script src="excel_export.js" defer></script>
 </body>
 </html>
 """

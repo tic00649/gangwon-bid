@@ -1,5 +1,6 @@
 import unittest
 from datetime import date, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
@@ -103,6 +104,40 @@ class DailyRecommendationTests(unittest.TestCase):
         self.assertIn('recommendation-method" open', page)
         self.assertIn('예정가격 추정액 = 기초금액 × 추천 사정율 ÷ 100', page)
         self.assertIn('하한율 ÷ 100', page)
+        self.assertIn('<script src="excel_export.js" defer></script>', page)
+
+    def test_bid_row_has_inference_download_next_to_notice_link(self):
+        bid = pd.DataFrame([{
+            '구분': '공사',
+            '공고번호': 'TEST-EXCEL',
+            '공고명': '기계설비공사 분석 시험',
+            '수요기관': '영월군',
+            '업종제한': '기계설비공사업',
+            '지역': '강원특별자치도',
+            '기초금액': 10_000_000,
+            '하한율': 88.0,
+            'A값': 100_000,
+            '마감일시': '2026-12-30 10:00:00',
+            'URL': 'https://example.test/bid',
+        }])
+        table = site.render_today_table(
+            bid,
+            {'TEST-EXCEL': {'rate': 99.5, 'amount': 8_771_000}},
+            {'공사': {'source': '최근 30일 공사 6건', 'count': 6}},
+        )
+
+        self.assertLess(table.index('<th>링크</th>'), table.index('<th>추론근거</th>'))
+        self.assertLess(table.index('<th>추론근거</th>'), table.index('<th>적격심사</th>'))
+        self.assertIn('class="btn-inference"', table)
+        self.assertIn('data-bid-no="TEST-EXCEL"', table)
+        self.assertIn('data-recommended-rate="99.5000"', table)
+        self.assertIn('data-recommendation-source="최근 30일 공사 6건"', table)
+
+    def test_static_page_loads_the_inference_exporter(self):
+        page = Path(site.__file__).with_name('index.html').read_text(encoding='utf-8')
+
+        self.assertIn('<script src="excel_export.js" defer></script>', page)
+        self.assertIn('.btn-inference', page)
 
     def test_update_banner_shows_korean_timestamp_and_data_basis(self):
         banner = site.render_update_banner(
