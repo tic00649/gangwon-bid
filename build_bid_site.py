@@ -348,7 +348,7 @@ def fetch_notices():
                 region = region_label(regions)
                 if region is None: region = region_review_label(regions)
                 if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
-review = NOTICE_PDF_REVIEWS.get(bno)
+            review = NOTICE_PDF_REVIEWS.get(bno)
             if review and review.get('status') == 'verified':
                 region = review['region_rule']
             if region is None:
