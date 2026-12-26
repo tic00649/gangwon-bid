@@ -299,9 +299,23 @@ def first(d, *keys):
     return next((d[k] for k in keys if d.get(k)), '')
 
 
+def d2b_search_url(m, bno, title=''):
+    no = str(bno or '').strip()
+    if not no:
+        return m.D2B_HOME
+    q = {'searchBidNo': no}
+    if title:
+        q['bidNm'] = str(title)[:40]
+    return f'{m.D2B_HOME}/peb/bid/announceList.do?{urlencode(q)}'
+
+
 def d2b_link(m, d, nego):
-    no, order, cno = d.get('pblancNo'), d.get('pblancOdr'), d.get('cntrwkNo')
-    org = d.get('orntCode') or re.sub(r'[^A-Z].*', '', no or '')
+    no = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
+    order = first(d, 'pblancOdr', 'rqstDegr', 'negnDegr')
+    cno = first(d, 'cntrwkNo', 'dcsNo', 'csrtNumb')
+    org = first(d, 'orntCode', 'dprtCode') or re.sub(r'[^A-Z].*', '', no or '')
+    title = first(d, 'cntrwkNm', 'bidNm', 'pblancNm', 'bidPblancNm', 'reprsntPrdlstNm')
+
     if nego:
         day = re.sub(r'\D', '', first(d, 'ntatPlanDate', 'opengDt', 'prqudoPresentnClosDt'))[:8]
         path = '/peb/openNego/openNegoPlanView.do'
@@ -314,22 +328,44 @@ def d2b_link(m, d, nego):
             'negn_pldt': day,
         }
         extra = {'pageDivs': 'E', 'list_url': '/peb/bid/announceList.do'}
+        required = ('dprt_code', 'anmt_numb', 'negn_degr')
     else:
         path = '/peb/bid/announceView.do'
         p = {
             'dprt_code': org,
-            'anmt_divs': d.get('pblancSeCode'),
+            'anmt_divs': first(d, 'pblancSeCode', 'anmtDivs') or '1',
             'anmt_numb': no,
-            'rqst_degr': order,
-            'dcsn_numb': cno,
-            'rqst_year': d.get('pblancYear'),
+            'rqst_degr': order or '00',
+            'dcsn_numb': cno or no,
+            'rqst_year': first(d, 'pblancYear', 'rqstYear') or re.sub(r'\D', '', first(d, 'biddocPresentnClosDt', 'prqudoPresentnClosDt'))[:4],
         }
         extra = {'lv1_divs': 'PEB', 'lv2Divs': '1', 'pageDivs': 'E1'}
+        required = ('dprt_code', 'anmt_numb', 'dcsn_numb')
+
+    if not all(p.get(k) for k in required):
+        return d2b_search_url(m, no, title)
     merged = {k: v for k, v in {**p, **extra}.items() if v}
-    return f'{m.D2B_HOME}{path}?{urlencode(merged)}' if all(p.values()) else ''
+    return f'{m.D2B_HOME}{path}?{urlencode(merged)}'
 
 
-def page_area(m, url, d2b_cache, key, full_refresh=False):
+def _extract_area_from_html(html_text):
+    cleaned = ' '.join(unescape(re.sub(r'(?s)<(script|style)[^>]*>.*?</\1>|<[^>]+>', ' ', html_text or '')).split())
+    hit = re.search(
+        r'제한\s*지역\s*(?:지역\s*[1-5]\s*)+(.*?)(?=첨부\s*서류|문의처)',
+        cleaned,
+    )
+    if hit:
+        vals = re.findall(r'([가-힣][가-힣 ]*?)\s*\[\d+\]', hit.group(1))
+        reg = area_of(vals)
+        if reg:
+            return reg
+    for kw in ('강원특별자치도 영월군', '영월군', '강원특별자치도', '강원도', '전국'):
+        if kw in cleaned:
+            return area_of([kw])
+    return None
+
+
+def page_area(m, url, d2b_cache, key, full_refresh=False, bno='', title=''):
     """국방 공고 화면의 제한지역 표. 값이 없거나 못 읽으면 None."""
     now = int(time.time())
     if not full_refresh and key in d2b_cache:
@@ -338,17 +374,27 @@ def page_area(m, url, d2b_cache, key, full_refresh=False):
             return entry.get('region')
         if (now - int(entry.get('cached_at', 0))) < DEFAULT_TTL_SECONDS:
             return None
-    try:
-        text = re.sub(r'(?s)<(script|style)[^>]*>.*?</\1>|<[^>]+>', ' ', m.SES.get(url, headers=UA, timeout=20).text)
-        hit = re.search(
-            r'제한\s*지역\s*(?:지역\s*[1-5]\s*)+(.*?)(?=첨부\s*서류|문의처)',
-            ' '.join(unescape(text).split()),
-        )
-        region = area_of(re.findall(r'([가-힣][가-힣 ]*?)\s*\[\d+\]', hit.group(1))) if hit else None
-    except Exception:
-        region = None
+    region = None
+    for candidate_url in (url, d2b_search_url(m, bno, title)):
+        if not candidate_url:
+            continue
+        try:
+            resp = m.SES.get(candidate_url, headers=UA, timeout=20)
+            if resp.status_code == 200:
+                region = _extract_area_from_html(resp.text)
+                if region:
+                    break
+        except Exception:
+            continue
     d2b_cache[key] = {'region': region, 'cached_at': now}
     return region
+
+
+def _format_d2b_close(close):
+    digits = re.sub(r'\D', '', str(close or ''))
+    if len(digits) >= 12:
+        return f'{digits[:4]}-{digits[4:6]}-{digits[6:8]} {digits[8:10]}:{digits[10:12]}'
+    return str(close or '')
 
 
 def d2b(m, count, full_refresh=False):
@@ -376,8 +422,8 @@ def d2b(m, count, full_refresh=False):
             bno = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
             cno = first(d, 'cntrwkNo', 'dcsNo')
             key = (bno, cno)
-            close = first(d, 'biddocPresentnClosDt', 'prqudoPresentnClosDt')
-            if not bno or key in seen or not m.is_open(close) or not work_ok(title, '국방'):
+            close_raw = first(d, 'biddocPresentnClosDt', 'prqudoPresentnClosDt')
+            if not bno or key in seen or not m.is_open(close_raw) or not work_ok(title, '국방'):
                 continue
             seen.add(key)
             det = {}
@@ -403,19 +449,21 @@ def d2b(m, count, full_refresh=False):
             if sidam(full) or not work_ok(title, '국방', full.get('lcnsLmttList', '')):
                 continue
             url = d2b_link(m, full, 'Ntat' in name)
-            cache_key = _d2b_key(bno, cno, close)
-            region = area_of(re.split(r'[\^,|]', full.get('areaLmttList', ''))) or (
-                page_area(m, url, d2b_cache, cache_key, full_refresh=full_refresh) if url else None
+            cache_key = _d2b_key(bno, cno, close_raw)
+            area_candidates = [
+                v for v in re.split(r'[\^,|/]', full.get('areaLmttList', ''))
+                if v and v.strip()
+            ]
+            region = area_of(area_candidates) or (
+                page_area(m, url, d2b_cache, cache_key, full_refresh=full_refresh, bno=bno, title=title) if url else None
             )
+            close = _format_d2b_close(close_raw)
             if region == '제외':
                 count['타지역 제외(국방)'] += 1
                 continue
             if region is None:
-                UNVERIFIED.append(('국방', bno, title, close, url or m.D2B_HOME, '제한지역 값 없음'))
+                UNVERIFIED.append(('국방', bno, title, close, url or d2b_search_url(m, bno, title), '제한지역 값 없음'))
                 continue
-            digits = re.sub(r'\D', '', close)
-            if len(digits) >= 12:
-                close = f'{digits[:4]}-{digits[4:6]}-{digits[6:8]} {digits[8:10]}:{digits[10:12]}'
             rows.append(
                 row(
                     '국방',
@@ -428,7 +476,7 @@ def d2b(m, count, full_refresh=False):
                     number(full.get('scsbidLwltRt')) or 87.745,
                     0.0,
                     close,
-                    url or m.D2B_HOME,
+                    url or d2b_search_url(m, bno, title),
                 )
             )
     _save_json(D2B_AREA_CACHE_PATH, d2b_cache)
