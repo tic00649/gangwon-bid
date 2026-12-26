@@ -1,4 +1,4 @@
-import os, re, json, time, requests, numpy as np, pandas as pd
+import sys, os, re, json, time, requests, numpy as np, pandas as pd
 import xml.etree.ElementTree as ET
 from html import unescape, escape
 from datetime import datetime, timedelta, timezone
@@ -6,7 +6,7 @@ from statistics import median
 from urllib.parse import unquote, urlencode
 from openpyxl import load_workbook
 
-from notice_review import review_notice
+import bid_collect
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
 KW_MAP = {
@@ -323,87 +323,7 @@ applyBidFilters();
 """
 
 def fetch_notices():
-    rgn_map = {}
-    rgn_op = 'getBidPblancListInfoPrtcptPsblRgn02'
-    for s, e in get_ranges(21):
-        for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
-            bno, rnm = str(r.get('bidNtceNo') or ''), str(r.get('prtcptPsblRgnNm') or '')
-            if bno and rnm: rgn_map.setdefault(bno, set()).add(rnm)
-    lic_map = {}
-    for s, e in get_ranges(21):
-        for r in call_api(f'{URL_B}/getBidPblancListInfoLicenseLimit02', {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}, 40):
-            names = [str(r.get(k) or '') for k in ('lcnsLmtNm', 'permsnIndstrytyList')]
-            lic_map.setdefault(str(r.get('bidNtceNo', '')), set()).update(n for n in names if n)
-    rows, seen = list(), set()
-    for bt, suffix in (('공사', 'Cnstwk'), ('용역', 'Servc'), ('물품', 'Thng')):
-        found, basis = list(), {}
-        for s, e in get_ranges(21):
-            q = {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e}
-            for it in call_api(f'{URL_B}/getBidPblancListInfo{suffix}02', q, 30):
-                bno, title = str(it.get('bidNtceNo', '')), str(it.get('bidNtceNm', ''))
-                if is_failed_notice(it) or not bno or bno in seen or '소방' in title or '산업안전' in title or not work_match(title, bt, lic_map.get(bno)) or not is_open(it.get('bidClseDt')): continue
-                diag(f'{bt} 검색어·마감 통과', 1)
-                if is_sidam(it): diag('시담 제외', 1); continue
-                regions = rgn_map.get(bno, set())
-                region = region_label(regions)
-                if region is None: region = region_review_label(regions)
-                if bno not in rgn_map and rgn_op in FAILED: region = '확인필요'
-                review = NOTICE_PDF_REVIEWS.get(bno)
-                if review and review.get('status') == 'verified':
-                    region = review['region_rule']
-                if region is None:
-                    continue
-                seen.add(bno); found.append((it, region))
-            for b in call_api(f'{URL_B}/getBidPblancListInfo{suffix}BsisAmount02', q, 20):
-                basis[str(b.get('bidNtceNo', ''))] = b
-        for it, region in found:
-            bno = str(it.get('bidNtceNo', ''))
-            if region in ('전국', '확인필요'):
-                before = set(FAILED)
-                FAILED.discard(rgn_op)
-                again = {str(r.get('prtcptPsblRgnNm') or '') for r in call_api(f'{URL_B}/{rgn_op}', {'inqryDiv': '2', 'bidNtceNo': bno}, 2) if str(r.get('bidNtceNo', bno)) == bno} - {''}
-                region = '확인필요' if rgn_op in FAILED else region_label(again)
-                FAILED.clear(); FAILED.update(before)
-                if region is None: region = region_review_label(again)
-            if NOTICE_PDF_REVIEWS.get(bno, {}).get('status') != 'verified':
-                status, label, evidence = review_notice(it, SES)
-                if status == 'no':
-                    DIAG[f'공고서 타지역 제외 {bno}'] = {'항목': f'공고서 타지역 제외 {bno}', '건수': 1, '오류': evidence[:300]}
-                    continue
-                if status == 'ok':
-                    region = f'{label} · 확인'
-                    diag('공고서 확인 완료', 1)
-                else:
-                    diag('공고서 미확인', 1, evidence)
-                    if region == '전국':
-                        region = '전국 · 미확인'
-                    elif region == '확인필요':
-                        region = '지역 미확인'
-            if region is None or str(region).startswith('확인필요 ('):  # 타 시·도 제한
-                diag('타지역 제외', 1)
-                continue
-            bi = basis.get(bno, {})
-            br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
-            amt = float(br) if (pd.notna(br) and br > 0) else (round(float(pr) * 1.1) if (pd.notna(pr) and pr > 0) else 0.0)
-            lr = pd.to_numeric(it.get('sucsfbidLwltRate'), errors='coerce')
-            if pd.isna(lr) or lr <= 0:
-                m = re.search(r'(\d{2}(?:\.\d+)?)', str(it.get('sucsfbidMthdNm', '')))
-                lr = float(m.group(1)) if m else 88.0
-            vals = (pd.to_numeric(bi.get(k), errors='coerce') for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm'))
-            aval = sum(float(v) for v in vals if pd.notna(v) and v > 0)
-            inst = str(it.get('dminsttNm') or it.get('ntceInsttNm') or '')
-            rows.append({'구분': bt, '공고번호': bno, '공고명': str(it.get('bidNtceNm', '')), '수요기관': inst, '업종제한': ', '.join(sorted(lic_map.get(bno, set())))[:150] or '확인 필요', '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2, '기초금액': amt, '하한율': float(lr), 'A값': aval, '마감일시': str(it.get('bidClseDt', '')), 'URL': str(it.get('bidNtceDtlUrl') or G2B_HOME), '상세내용': ''})
-    for name, d in DIAG.items():  # 공고서 확인 결과를 실행 기록에 남김
-        if name.startswith('공고서'): print(name, d['건수'], d['오류'], flush=True)
-    print('지역 API 조회', len(rgn_map), '건', '(실패)' if rgn_op in FAILED else '', flush=True)
-    for name, d in DIAG.items():  # 단계별 건수를 실행 기록에 남김
-        if not name.startswith('공고서 타지역'):
-            print('점검', name, d['건수'], d['오류'], flush=True)
-    print('표시 공고', len(rows), '건', flush=True)
-    df = pd.DataFrame(rows)
-    if df.empty: return df
-    df['yw'] = df.apply(lambda x: 0 if '영월' in str(x['수요기관']) + str(x['지역']) + str(x['공고명']) else 1, axis=1)
-    return df.sort_values(['yw', '마감일시']).drop(columns=['yw']).reset_index(drop=True)
+    return bid_collect.collect(sys.modules[__name__])
 
 def fmt_num(v):
     try:
@@ -1312,7 +1232,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:10px;box-s
 {update_banner}
 {recommendation_method}
 <h2>오늘의 입찰공고</h2>
-{render_notice_eligibility()}
+{bid_collect.unverified_box()}
 {render_bid_search_filters()}
 {notice_pdf_summary}
 {table_html}

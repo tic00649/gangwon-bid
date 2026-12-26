@@ -82,6 +82,9 @@ def judge(text):
     m = re.search(r'지역\s*제한\s*(은|을)?\s*(없|하지\s*않|두지\s*않)', t)
     if m:
         return 'ok', '전국', t[max(m.start() - 60, 0):m.end() + 40]
+    # 참가자격은 있는데 영업소·소재지 제한 문구가 전혀 없으면 전국
+    if '참가자격' in t and not re.search(r'주된\s*영업|본점|본사|영업장|소재|지역\s*제한', t):
+        return 'ok', '전국', ''
     return 'unknown', '', ''
 
 
