@@ -143,7 +143,6 @@ def call_api(url, params, max_pages=10):
     return out
 
 
-# bid_collect.py 호환 헬퍼 함수들
 def is_failed_notice(item):
     status = str((item or {}).get('bidNtceSttusNm') or '') + str((item or {}).get('ntceKindNm') or '')
     return any(word in status for word in ('취소', '유찰'))
@@ -194,6 +193,16 @@ def region_review_label(regs):
     if any('영월' in x or '강원' in x for x in regions):
         return f"확인필요 ({', '.join(sorted(set(regions)))})"
     return None
+
+
+def d2b_fallback_url(bno, title=''):
+    no = str(bno or '').strip()
+    if not no:
+        return D2B_HOME
+    q = {'searchBidNo': no}
+    if title:
+        q['bidNm'] = str(title)[:40]
+    return f'{D2B_HOME}/peb/bid/announceList.do?{urlencode(q)}'
 
 
 def is_open(dt_str):
@@ -476,11 +485,21 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
             reg = str(r.get('지역') or '')
             due = str(r.get('마감일시') or '')
             url = str(r.get('URL') or G2B_HOME)
+            if bt == '국방' and (not url or url.rstrip('/') == D2B_HOME or 'index.do' in url):
+                url = d2b_fallback_url(bno, title)
             rec = (recommendations or {}).get(bno, {})
             rec_rate = f'{float(rec["rate"]):.4f}%' if rec.get('rate') is not None else '-'
             rec_amt = f'{fmt_num(rec["amount"])}원' if rec.get('amount') is not None else '-'
             rec_inline = f'<span class="recommendation-inline">1순위 추천 {escape(rec_rate)} · {escape(rec_amt)}</span>'
             reason = sources_by_bid.get(bno) or '기본값'
+            reason_cell = (
+                f'<div class="reason-box">'
+                f'<span>{escape(reason)}</span>'
+                f'<button type="button" class="btn-excel-dl" '
+                f'data-bno="{escape(bno)}" data-reason="{escape(reason)}" '
+                f'onclick="downloadReasonExcel(this)">엑셀다운</button>'
+                f'</div>'
+            )
             is_soonest = soonest_key is not None and deadline_sort_key(due) == soonest_key
             badge = '<span class="soonest-badge">최단마감</span>' if is_soonest else ''
             cells = [
@@ -495,7 +514,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
                 f'<td class="num">{fmt_num(aval)}</td>',
                 f'<td>{escape(due)}{badge}</td>',
                 f'<td><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
-                f'<td>{escape(reason)}</td>',
+                f'<td class="reason-cell">{reason_cell}</td>',
                 '<td>미확인</td>',
                 '<td>-</td>',
             ]
@@ -520,6 +539,9 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 .bid-table th{{background:#0f172a;color:#fff;border-bottom:2px solid #0f172a;text-align:left}}
 .bid-table td.num{{text-align:right;white-space:nowrap}}
 .recommendation-inline{{display:block;margin-top:4px;color:#1d4ed8;font-weight:700;font-size:13px}}
+.reason-box{{display:flex;flex-direction:column;gap:5px;align-items:flex-start}}
+.btn-excel-dl{{display:inline-block;padding:4px 8px;border:1px solid #0f766e;border-radius:4px;background:#0f766e;color:#fff;font-size:12px;font-weight:700;cursor:pointer}}
+.btn-excel-dl:hover{{background:#115e59}}
 .soonest-row td{{background:#fef2f2;color:#7f1d1d;font-weight:800}}
 .soonest-badge{{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:4px;background:#dc2626;color:#fff;font-size:11px;font-weight:800}}
 .recommendation-summary{{padding:10px 12px;background:#eff6ff;border-left:4px solid #2563eb;margin-bottom:8px}}
@@ -535,6 +557,40 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 <table id="todayBidTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}
+<script>
+function downloadReasonExcel(btn) {{
+  const tr = btn.closest('tr');
+  if (!tr) return;
+  const tds = Array.from(tr.children);
+  const headers = ['구분','공고번호','공고명','수요기관','업종제한','지역','기초금액','하한율','A값','마감일시','링크','추론근거','공고서확인','적격심사'];
+  const vals = tds.map((td, idx) => {{
+    if (idx === 10) return td.querySelector('a')?.href || td.textContent.trim();
+    if (idx === 11) return btn.dataset.reason || td.textContent.trim();
+    return td.textContent.replace(/최단마감/g, '').trim();
+  }});
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const xmlRows = [headers, vals].map(row =>
+    '<Row>' + row.map(v => `<Cell><Data ss:Type="String">${{esc(v)}}</Data></Cell>`).join('') + '</Row>'
+  ).join('');
+  const xls = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:spreadsheet">
+ <Worksheet ss:Name="추론근거">
+  <Table>${{xmlRows}}</Table>
+ </Worksheet>
+</Workbook>`;
+  const blob = new Blob([xls], {{ type: 'application/vnd.ms-excel;charset=utf-8;' }});
+  const a = document.createElement('a');
+  const bno = btn.dataset.bno || 'bid';
+  a.href = URL.createObjectURL(blob);
+  a.download = `추론근거_${{bno}}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}}
+</script>
 </body>
 </html>"""
 
