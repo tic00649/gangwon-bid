@@ -143,6 +143,59 @@ def call_api(url, params, max_pages=10):
     return out
 
 
+# bid_collect.py 호환 헬퍼 함수들
+def is_failed_notice(item):
+    status = str((item or {}).get('bidNtceSttusNm') or '') + str((item or {}).get('ntceKindNm') or '')
+    return any(word in status for word in ('취소', '유찰'))
+
+
+def is_sidam(item):
+    keys = (
+        'bidNtceNm', 'bidMethdNm', 'cntrctCnclsMthdNm', 'sucsfbidMthdNm',
+        'cntrwkNm', 'bidNm', 'pblancNm', 'reprsntPrdlstNm', 'bidStle', 'cntrctMth', 'bidMth'
+    )
+    return any('시담' in str((item or {}).get(k) or '') for k in keys)
+
+
+def title_match(title, bt):
+    t = re.sub(r'[\W_]+', '', str(title or ''))
+    if bt in ('용역', '국방') and '전기안전관리' in t:
+        return True
+    return any(k in t for k in KW_MAP.get(bt, KEYWORDS))
+
+
+def work_match(title, bt, lic):
+    title_text = re.sub(r'[\W_]+', '', str(title or '')).lower()
+    lic_text = re.sub(r'[\W_]+', '', ' '.join(lic or ())).lower()
+    has_registration = any(
+        alias in lic_text
+        for aliases in REGISTRATION_SEARCH_ALIASES.values()
+        for alias in aliases
+    )
+    has_related_term = any(
+        re.sub(r'[\W_]+', '', term).lower() in title_text + lic_text
+        for term in RELATED_SEARCH_TERMS
+    )
+    return title_match(title, bt) or has_registration or has_related_term
+
+
+def region_label(regs):
+    regs = [x.strip() for x in (regs or ()) if x and x.strip()]
+    if not regs or any('전국' in x or '제한없음' in x.replace(' ', '') for x in regs):
+        return '전국'
+    keep = [x for x in regs if '영월' in x or '강원' in x]
+    return ', '.join(sorted({' '.join(x.split()[:2]) for x in keep})) or None
+
+
+def region_review_label(regs):
+    regions = [x.strip() for x in (regs or ()) if x and x.strip()]
+    if not regions:
+        return '확인필요'
+    if any('영월' in x or '강원' in x for x in regions):
+        return f"확인필요 ({', '.join(sorted(set(regions)))})"
+    return None
+
+
 def is_open(dt_str):
     c = re.sub(r'[^0-9]', '', str(dt_str or ''))
     try:
@@ -396,7 +449,6 @@ def render_opening_results(results):
 def build_html(today_df, recommendations=None, sources_by_bid=None, results=None, recommendation_info=None, updated_at=None):
     updated_at = updated_at or NOW
     sources_by_bid = sources_by_bid or {}
-    # 1순위 추천 사정율, 1순위 추천 투찰가 열 삭제 (공고명 셀에 파란색으로 통합 표시)
     headers = ['구분', '공고번호', '공고명', '수요기관', '업종제한', '지역', '기초금액', '하한율', 'A값', '마감일시', '링크', '추론근거', '공고서 확인', '적격심사']
     ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
     trs = []
