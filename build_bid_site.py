@@ -506,7 +506,8 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
                 f'<div class="reason-box">'
                 f'<span>{escape(reason)}</span>'
                 f'<button type="button" class="btn-excel-dl" '
-                f'data-bno="{escape(bno)}" data-reason="{escape(reason)}" '
+                f'data-bno="{escape(bno)}" data-bt="{escape(bt)}" data-inst="{escape(inst)}" '
+                f'data-reason="{escape(reason)}" data-rec-rate="{escape(rec_rate)}" data-rec-amt="{escape(rec_amt)}" '
                 f'onclick="downloadReasonExcel(this)">엑셀다운</button>'
                 f'</div>'
             )
@@ -536,6 +537,22 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
     rec_banner = ' · '.join(summary_parts) if summary_parts else '개찰이력 없음(기본값)'
     warn_html = f'<p class="fallback-note">{escape(partial_warning)}</p>' if partial_warning else ''
     results_html = render_opening_results(results or [])
+    compact_history = [
+        {
+            '개찰일시': str(x.get('개찰일시') or ''),
+            '구분': str(x.get('구분') or ''),
+            '공고명': str(x.get('공고명') or ''),
+            '수요기관': str(x.get('수요기관') or ''),
+            '기초금액': x.get('기초금액', ''),
+            '개찰예정가격': x.get('개찰예정가격', ''),
+            '사정율': x.get('사정율', ''),
+            '추천내역': str(x.get('추천내역') or ''),
+            '적중결과': str(x.get('적중결과') or ''),
+        }
+        for x in (results or [])[:200]
+    ]
+    history_json = json.dumps(compact_history, ensure_ascii=False).replace('</', '<\/')
+    banner_json = json.dumps(rec_banner, ensure_ascii=False).replace('</', '<\/')
     return f"""<!doctype html>
 <html lang="ko">
 <head>
@@ -570,26 +587,79 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}
 <script>
+const OPENING_HISTORY = {history_json};
+const REC_BANNER = {banner_json};
 function downloadReasonExcel(btn) {{
   const tr = btn.closest('tr');
   if (!tr) return;
   const tds = Array.from(tr.children);
-  const headers = ['구분','공고번호','공고명','수요기관','업종제한','지역','기초금액','하한율','A값','마감일시','링크','추론근거','공고서확인','적격심사'];
-  const vals = tds.map((td, idx) => {{
-    if (idx === 10) return td.querySelector('a')?.href || td.textContent.trim();
-    if (idx === 11) return btn.dataset.reason || td.textContent.trim();
-    return td.textContent.replace(/최단마감/g, '').trim();
-  }});
   const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  const xmlRows = [headers, vals].map(row =>
+  const toRowsXml = rows => rows.map(row =>
     '<Row>' + row.map(v => `<Cell><Data ss:Type="String">${{esc(v)}}</Data></Cell>`).join('') + '</Row>'
   ).join('');
+
+  const bidHeaders = ['구분','공고번호','공고명','수요기관','업종제한','지역','기초금액','하한율','A값','마감일시','링크','추론근거','1순위추천사정율','1순위추천투찰가','공고서확인','적격심사'];
+  const bidVals = [
+    tds[0]?.textContent.trim() || '',
+    tds[1]?.textContent.trim() || '',
+    (tds[2]?.childNodes[0]?.textContent || tds[2]?.textContent || '').trim(),
+    tds[3]?.textContent.trim() || '',
+    tds[4]?.textContent.trim() || '',
+    tds[5]?.textContent.trim() || '',
+    tds[6]?.textContent.trim() || '',
+    tds[7]?.textContent.trim() || '',
+    tds[8]?.textContent.trim() || '',
+    (tds[9]?.textContent || '').replace(/최단마감/g, '').trim(),
+    tds[10]?.querySelector('a')?.href || '',
+    btn.dataset.reason || tds[11]?.textContent.trim() || '',
+    btn.dataset.recRate || '-',
+    btn.dataset.recAmt || '-',
+    tds[12]?.textContent.trim() || '',
+    tds[13]?.textContent.trim() || '',
+  ];
+
+  const bt = btn.dataset.bt || '';
+  const instNorm = (btn.dataset.inst || '').replace(/\s+/g, '').toLowerCase();
+  const tableRows = Array.from(document.querySelectorAll('#openingResultsTable tbody tr')).map(r => {{
+    const c = Array.from(r.children).map(td => td.textContent.trim());
+    return {{
+      개찰일시: c[0] || '', 구분: c[1] || '', 공고명: c[2] || '', 수요기관: c[3] || '',
+      기초금액: c[4] || '', 개찰예정가격: c[5] || '', 사정율: c[6] || '',
+      추천내역: c[7] || '', 근접도: c[8] || '', 적중결과: c[9] || '',
+    }};
+  }});
+  const histSource = OPENING_HISTORY.length ? OPENING_HISTORY : tableRows;
+  const sameAgency = histSource.filter(x => (x.수요기관 || '').replace(/\s+/g, '').toLowerCase() === instNorm);
+  const sameType = histSource.filter(x => x.구분 === bt);
+  const histRows = (sameAgency.length ? sameAgency : (sameType.length ? sameType : histSource)).slice(0, 50);
+
+  const histHeaders = ['개찰일시','구분','공고명','수요기관','기초금액','개찰예정가격','사정율','추천내역','적중결과'];
+  const histXml = [histHeaders, ...histRows.map(x => histHeaders.map(h => x[h] ?? ''))];
+
+  const summaryRows = [
+    ['항목', '내용'],
+    ['공고번호', btn.dataset.bno || ''],
+    ['추론근거', btn.dataset.reason || ''],
+    ['1순위 추천 사정율', btn.dataset.recRate || '-'],
+    ['1순위 추천 투찰가', btn.dataset.recAmt || '-'],
+    ['공종별 사정율 추론 기준', REC_BANNER],
+    ['동일기관 과거 개찰 건수', String(sameAgency.length)],
+    ['동일구분 과거 개찰 건수', String(sameType.length)],
+    ['산출식', '예정가격 = 기초금액 × (추천사정율/100), A값 반영 시 A값 + (예정가격 - A값) × (하한율/100)'],
+  ];
+
   const xls = `<?xml version="1.0"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:ss="urn:schemas-microsoft-com:spreadsheet">
- <Worksheet ss:Name="추론근거">
-  <Table>${{xmlRows}}</Table>
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Worksheet ss:Name="공고정보">
+  <Table>${{toRowsXml([bidHeaders, bidVals])}}</Table>
+ </Worksheet>
+ <Worksheet ss:Name="사정율_분석요약">
+  <Table>${{toRowsXml(summaryRows)}}</Table>
+ </Worksheet>
+ <Worksheet ss:Name="과거_개찰이력">
+  <Table>${{toRowsXml(histXml)}}</Table>
  </Worksheet>
 </Workbook>`;
   const blob = new Blob([xls], {{ type: 'application/vnd.ms-excel;charset=utf-8;' }});
@@ -644,7 +714,6 @@ def main():
     if fatal_failed:
         for name in fatal_failed:
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
-        # 전면 ConnectTimeout 등으로 수집이 0건일 때는 기존 엑셀/이력 폴백으로 보존
         if df is None or df.empty:
             fallback_df = _load_fallback_df_from_excel()
             if fallback_df is not None and not fallback_df.empty:
