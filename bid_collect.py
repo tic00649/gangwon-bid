@@ -20,7 +20,8 @@ COMPANY_AREAS = ('강원', '강원도', '강원특별자치도')
 OTHER_REGION_MARKERS = (
     '서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종',
     '경기', '충북', '충남', '충청남도', '충청북도', '전북', '전남', '전라남도', '전라북도',
-    '경북', '경남', '경상북도', '경상남도', '제주', '부여', '전남광주통합특별시',
+    '경북', '경남', '경상북도', '경상남도', '제주', '부여', '해남', '목포', '여수', '순천', '나주', '광양',
+    '전남광주통합특별시', '동하수산',
 )
 GANGWON_OTHER_SIGUNGU = (
     '춘천시', '원주시', '강릉시', '동해시', '태백시', '속초시', '삼척시',
@@ -218,7 +219,6 @@ def g2b(m, count, full_refresh=False):
             str(r.get(k)) for k in ('lcnsLmtNm', 'permsnIndstrytyList') if r.get(k)
         )
 
-    # 429 등으로 지역/업종 API가 비었을 때 스냅샷·엑셀 캐시 복구
     if not areas:
         for bno, vals in area_snap_saved.items():
             areas[bno] = set(vals or ())
@@ -270,7 +270,6 @@ def g2b(m, count, full_refresh=False):
                 count['타지역 제외(명칭)'] += 1
                 continue
 
-            # 이전 캐시에 타지역으로 기록된 공고는 재차단
             prev = seen_bids.get(dedup_key)
             if prev and prev.get('row') == '__SKIP_NO__':
                 count['타지역 제외(캐시)'] += 1
