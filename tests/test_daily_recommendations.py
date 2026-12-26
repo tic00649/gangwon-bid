@@ -73,7 +73,7 @@ class DailyRecommendationTests(unittest.TestCase):
                     'bidNtceOrd': '000',
                     'opengDt': '2026-12-24 09:30:00',
                     'bssamt': '100,000,000',
-                    'presmptPrce': '100,100,000',
+                    'plnprc': '100,100,000',
                 }]
             return []
 
