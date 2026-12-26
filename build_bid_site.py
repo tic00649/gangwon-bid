@@ -37,7 +37,6 @@ DEFAULT_RECOMMENDATION_RATE = 99.4607
 D2B_HOME = 'https://' + 'www.d2b.go.kr'
 G2B_HOME = 'https://' + 'www.g2b.go.kr'
 
-# 429 요청 제한 시 전체 빌드를 중단하지 않고 허용할 비치명 API 목록
 NON_FATAL_429_OPS = {
     'getBidPblancListInfoPrtcptPsblRgn02',
     'getBidPblancListInfoLicenseLimit02',
@@ -76,7 +75,7 @@ def call_api(url, params, max_pages=10):
         succeeded = False
         last_error = ''
         stop_paging = False
-        for attempt in range(1, 4):  # 최대 3회 재시도(429 백오프 강화)
+        for attempt in range(1, 4):
             if DEADLINE and time.time() > DEADLINE:
                 FAILED.add(op)
                 return out
@@ -84,7 +83,7 @@ def call_api(url, params, max_pages=10):
                 r = SES.get(
                     url,
                     params={'serviceKey': KEY, 'pageNo': p, 'numOfRows': 500, 'type': 'json', **params},
-                    timeout=20,
+                    timeout=(15, 35),
                 )
                 if r.status_code != 200:
                     last_error = f'HTTP {r.status_code}'
@@ -99,7 +98,7 @@ def call_api(url, params, max_pages=10):
                         FAILED.add(op)
                         return out
                     if attempt < 3:
-                        time.sleep(attempt * 2)
+                        time.sleep(attempt * 3)
                         continue
                     diag(op, 0, f'HTTP {r.status_code}')
                     FAILED.add(op)
@@ -109,7 +108,7 @@ def call_api(url, params, max_pages=10):
                 except ValueError:
                     last_error = 'JSON 아님'
                     if attempt < 3:
-                        time.sleep(attempt * 2)
+                        time.sleep(attempt * 3)
                         continue
                     diag(op, 0, 'JSON 아님')
                     FAILED.add(op)
@@ -141,8 +140,11 @@ def call_api(url, params, max_pages=10):
             except Exception as ex:
                 last_error = type(ex).__name__
                 if attempt < 3:
-                    time.sleep(attempt * 2)
+                    wait_sec = attempt * 5
+                    print(f'API retry {op} ({attempt}/3): {last_error}, {wait_sec}s 대기', flush=True)
+                    time.sleep(wait_sec)
                     continue
+                print('API fail', op, last_error, flush=True)
                 diag(op, 0, last_error)
                 FAILED.add(op)
         if stop_paging or (not succeeded and last_error):
@@ -478,7 +480,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
         ordered, soonest_key = [], None
 
     if not ordered:
-        msg = '데이터 수집 오류로 입찰공고를 확인할 수 없습니다.' if FAILED else '일주일 이내 마감 진행 중인 입찰공고가 없습니다.'
+        msg = '데이터 수집 오류(ConnectTimeout)로 입찰공고를 확인할 수 없습니다.' if FAILED else '일주일 이내 마감 진행 중인 입찰공고가 없습니다.'
         trs.append(f'<tr><td colspan="{len(headers)}" class="empty">{escape(msg)}</td></tr>')
     else:
         for _, r in ordered:
@@ -605,6 +607,24 @@ function downloadReasonExcel(btn) {{
 </html>"""
 
 
+def _load_fallback_df_from_excel(path='latest_bid_report.xlsx'):
+    if not os.path.exists(path):
+        return pd.DataFrame()
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        if '오늘의_입찰공고' not in wb.sheetnames:
+            return pd.DataFrame()
+        ws = wb['오늘의_입찰공고']
+        rows = list(ws.iter_rows(values_only=True))
+        if not rows:
+            return pd.DataFrame()
+        headers = [str(h or '') for h in rows[0]]
+        data = [dict(zip(headers, r)) for r in rows[1:] if any(r)]
+        return pd.DataFrame(data)
+    finally:
+        wb.close()
+
+
 def main():
     global API_BLOCKED, DEADLINE
     FAILED.clear()
@@ -619,16 +639,30 @@ def main():
 
     fatal_failed = sorted(op for op in FAILED if op not in NON_FATAL_429_OPS)
     non_fatal_failed = sorted(op for op in FAILED if op in NON_FATAL_429_OPS)
+    partial_warning = ''
+
     if fatal_failed:
         for name in fatal_failed:
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
-        raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
+        # 전면 ConnectTimeout 등으로 수집이 0건일 때는 기존 엑셀/이력 폴백으로 보존
+        if df is None or df.empty:
+            fallback_df = _load_fallback_df_from_excel()
+            if fallback_df is not None and not fallback_df.empty:
+                df = fallback_df
+                partial_warning = '외부 API 접속 시간초과(ConnectTimeout)로 기존 엑셀 공고 데이터를 보존 표시합니다.'
+                print('경고: API 전면 실패로 latest_bid_report.xlsx 폴백 사용', flush=True)
+            elif os.path.exists('index.html'):
+                print('경고: API 전면 실패 및 폴백 엑셀 없음 -> 기존 index.html 유지', flush=True)
+                return
+            else:
+                raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
+        else:
+            partial_warning = f'일부 API 접속 오류로 부분 수집됨: {", ".join(fatal_failed)}'
 
-    partial_warning = ''
     if non_fatal_failed:
         details = ', '.join(f"{n}({DIAG.get(n, {}).get('오류') or '429'})" for n in non_fatal_failed)
-        partial_warning = f'일부 부가 API 요청 제한으로 캐시/부분 데이터로 갱신됨: {details}'
-        print('경고(비치명 API 제한):', partial_warning, flush=True)
+        msg = f'일부 부가 API 요청 제한으로 캐시/부분 데이터로 갱신됨: {details}'
+        partial_warning = f'{partial_warning} | {msg}' if partial_warning else msg
 
     recommendations, sources_by_bid, rec_info = build_daily_recommendations(df, excel_recs, history)
     combined_results = list(excel_results)
