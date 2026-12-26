@@ -115,6 +115,18 @@ def _d2b_key(bno, cno, close):
     return f'{bno}|{cno}|{close}'
 
 
+def g2b_detail_url(m, bno, ord_no='00', raw_url=''):
+    u = str(raw_url or '').strip()
+    if u.startswith(('http://', 'https://')):
+        return u
+    no = str(bno or '').strip()
+    ord_clean = re.sub(r'\D', '', str(ord_no or '00')).zfill(3)[-3:]
+    if no:
+        q = urlencode({'bidPbancNo': no, 'bidPbancOrd': ord_clean})
+        return f'{m.G2B_HOME}/link/PNPE027_01/single/?{q}#fs_content'
+    return m.G2B_HOME
+
+
 def work_ok(title, kind, licenses=''):
     t, lic = squash(title), squash(licenses)
     if '기술지도' in t or '소방' in t:
@@ -284,6 +296,7 @@ def g2b(m, count, full_refresh=False):
                     continue
                 if cached_row.get('업종제한') == '확인 필요' and lic:
                     cached_row['업종제한'] = lic[:150]
+                cached_row['URL'] = g2b_detail_url(m, bno, ord_no, cached_row.get('URL'))
                 skipped_cached += 1
                 found.append((kind, it, lic, region, cached_row))
                 continue
@@ -310,7 +323,7 @@ def g2b(m, count, full_refresh=False):
         bno = str(it.get('bidNtceNo'))
         ord_no = str(it.get('bidNtceOrd') or '00')
         dedup_key = f'{bno}-{ord_no}'
-        url = str(it.get('bidNtceDtlUrl') or m.G2B_HOME)
+        url = g2b_detail_url(m, bno, ord_no, it.get('bidNtceDtlUrl'))
         fp = _bid_fingerprint(kind, it, lic, region)
 
         if isinstance(cached_row, dict):
@@ -407,8 +420,6 @@ def d2b_search_url(m, bno, title=''):
 
 
 def d2b_link(m, d, nego):
-    # D2B announceView.do / openNegoPlanView.do 딥링크가 세션·파라미터 불일치로 빈 화면이 뜨므로
-    # 공고번호 기반 검색·목록 진입 URL을 기본으로 사용한다.
     no = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
     title = first(d, 'cntrwkNm', 'bidNm', 'pblancNm', 'bidPblancNm', 'reprsntPrdlstNm')
     return d2b_search_url(m, no, title)
