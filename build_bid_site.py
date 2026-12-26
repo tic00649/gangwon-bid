@@ -23,20 +23,6 @@ REGISTRATION_SEARCH_ALIASES = {
     '기계설비공사업': ('기계설비공사업', '기계설비가스공사업', '기계가스설비공사업'),
 }
 RELATED_SEARCH_TERMS = ('전기안전관리대행', '전기안전관리', '자동제어', '계장', '계측')
-NOTICE_BID_DEADLINE = '202612281000'
-SEOUL_JV_NOTICE_ID = 'R26BK01915517'
-NOTICE_PDF_REVIEWS = {
-    SEOUL_JV_NOTICE_ID: {
-        'status': 'verified',
-        'title': '서남센터 건조시설(대기배출시설) 개선 사업 배관 공사',
-        'institution': '서울물재생시설공단',
-        'bid_deadline': NOTICE_BID_DEADLINE,
-        'agreement_deadline': '202612271800',
-        'region_rule': '공동이행 필수: 서울 본점 업체 1개사 이상, 서울 업체 지분 49% 이상',
-        'registration_rule': '전문건설업 기계설비·가스공사업(주력분야: 기계설비공사) 또는 종합건설업 산업·환경설비공사업. 후자는 관련 전문건설업 등록기준을 충족·유지해야 함.',
-        'profile_note': '보유하신 기계설비공사업은 요건과 관련될 수 있으나, 등록증상 업종·주력분야 확인 전에는 충족을 확정할 수 없습니다. 전기안전관리대행·자동제어·계장·계측 검색어 일치는 이 등록요건을 대체하지 않습니다.',
-    },
-}
 NOW = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
 SES = requests.Session()
 URL_B = 'https://' + 'apis.data.go.kr/1230000/ad/BidPublicInfoService02'
@@ -96,19 +82,18 @@ def call_api(url, params, max_pages=10):
                 )
                 if r.status_code != 200:
                     last_error = f'HTTP {r.status_code}'
-                    print('HTTP error', op, r.status_code, f'(시도 {attempt}/2)', flush=True)
                     if r.status_code == 429:
                         if attempt < 2:
                             time.sleep(5)
                             continue
                         BLOCKED_OPS.add(op)
-                        diag(op, 0, 'HTTP 429: 요청 제한(해당 API 건너뜀)')
+                        diag(op, 0, 'HTTP 429: 요청 제한')
                         FAILED.add(op)
                         return out
                     if attempt < 2:
                         time.sleep(attempt * 2)
                         continue
-                    diag(op, 0, f'HTTP {r.status_code} {r.text[:120]}')
+                    diag(op, 0, f'HTTP {r.status_code}')
                     FAILED.add(op)
                     break
                 try:
@@ -118,17 +103,15 @@ def call_api(url, params, max_pages=10):
                     if attempt < 2:
                         time.sleep(attempt * 2)
                         continue
-                    diag(op, 0, 'JSON 아님: ' + r.text[:150])
+                    diag(op, 0, 'JSON 아님')
                     FAILED.add(op)
                     break
                 if not resp:
                     last_error = '예상 밖 응답'
-                    diag(op, 0, '예상 밖 응답: ' + r.text[:150])
                     FAILED.add(op)
                     break
                 if str((resp.get('header') or {}).get('resultCode', '')) not in ('', '00'):
                     last_error = 'API 오류'
-                    diag(op, 0, f"API {resp.get('header')}")
                     FAILED.add(op)
                     break
                 succeeded = True
@@ -136,8 +119,6 @@ def call_api(url, params, max_pages=10):
                 items = body.get('items') or list()
                 if isinstance(items, dict):
                     items = items.get('item') or [items]
-                if isinstance(items, dict):
-                    items = [items]
                 if not items:
                     stop_paging = True
                     break
@@ -146,55 +127,20 @@ def call_api(url, params, max_pages=10):
                 total = int(body.get('totalCount', len(items)))
                 stop_paging = len(out) >= total
                 if p == max_pages and not stop_paging:
-                    print('Truncated', op, total, flush=True)
                     FAILED.add(op)
                 time.sleep(0.3)
                 break
             except Exception as ex:
                 last_error = type(ex).__name__
                 if attempt < 2:
-                    print('API retry', op, attempt, last_error, flush=True)
                     time.sleep(attempt * 2)
                     continue
-                print('API fail', op, last_error, flush=True)
                 diag(op, 0, last_error)
                 FAILED.add(op)
         if stop_paging or (not succeeded and last_error):
             break
     diag(op)
     return out
-
-
-def title_match(title, bt):
-    t = re.sub(r'[\W_]+', '', title)
-    if bt in ('용역', '국방') and '전기안전관리' in t:
-        return True
-    return any(k in t for k in KW_MAP.get(bt, KEYWORDS))
-
-
-def is_sidam(item):
-    keys = ('bidNtceNm', 'bidMethdNm', 'cntrctCnclsMthdNm', 'sucsfbidMthdNm', 'cntrwkNm', 'bidNm', 'pblancNm', 'reprsntPrdlstNm', 'bidStle', 'cntrctMth', 'bidMth')
-    return any('시담' in str(item.get(k) or '') for k in keys)
-
-
-def is_failed_notice(item):
-    status = str(item.get('bidNtceSttusNm') or '') + str(item.get('ntceKindNm') or '')
-    return any(word in status for word in ('취소', '유찰'))
-
-
-def work_match(title, bt, lic):
-    title_text = re.sub(r'[\W_]+', '', str(title)).lower()
-    lic_text = re.sub(r'[\W_]+', '', ' '.join(lic or ())).lower()
-    has_registration = any(
-        alias in lic_text
-        for aliases in REGISTRATION_SEARCH_ALIASES.values()
-        for alias in aliases
-    )
-    has_related_term = any(
-        re.sub(r'[\W_]+', '', term).lower() in title_text + lic_text
-        for term in RELATED_SEARCH_TERMS
-    )
-    return title_match(title, bt) or has_registration or has_related_term
 
 
 def is_open(dt_str):
@@ -253,6 +199,35 @@ def deadline_sort_key(value):
     return '99999999999999'
 
 
+def parse_opening_datetime(value):
+    text = str(value if value is not None else '').strip()
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y%m%d%H%M%S', '%Y%m%d%H%M'):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_api_number(value):
+    try:
+        text = str(value if value is not None else '').replace(',', '').replace('%', '').strip()
+        if text.lower() in ('', 'nan', 'none', '<na>'):
+            return None
+        number = float(text)
+        return number if np.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def load_openings_history(path='openings_history.json'):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding='utf-8-sig') as history_file:
+        history = json.load(history_file)
+    return [item for item in history if isinstance(item, dict)] if isinstance(history, list) else []
+
+
 def load_report_data(path='latest_bid_report.xlsx'):
     if not os.path.exists(path):
         return {}, []
@@ -281,25 +256,77 @@ def load_report_data(path='latest_bid_report.xlsx'):
         workbook.close()
 
 
-def parse_opening_datetime(value):
-    text = str(value if value is not None else '').strip()
-    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y%m%d%H%M%S', '%Y%m%d%H%M'):
-        try:
-            return datetime.strptime(text, fmt)
-        except ValueError:
+def _norm_inst(name):
+    return re.sub(r'\s+', '', str(name or '')).lower()
+
+
+def recommendation_rate_for(bid_type, history, as_of_date, institution=''):
+    recent_start = as_of_date - timedelta(days=90)
+    inst_norm = _norm_inst(institution)
+    samples = []
+    for item in history:
+        opened_at = parse_opening_datetime(item.get('개찰일시'))
+        rate = parse_api_number(item.get('사정율'))
+        if rate is None or not 80 <= rate <= 120:
             continue
-    return None
+        day = opened_at.date() if opened_at else (as_of_date - timedelta(days=1))
+        kind = str(item.get('구분') or '')
+        inst = _norm_inst(item.get('수요기관') or '')
+        samples.append((day, kind, inst, rate))
+
+    if inst_norm:
+        agency_rates = [r for _, k, inst, r in samples if inst == inst_norm and (not bid_type or k == bid_type)]
+        if agency_rates:
+            return round(float(median(agency_rates)), 4), f'동일기관 {len(agency_rates)}건', len(agency_rates)
+
+    type_recent = [r for d, k, _, r in samples if d >= recent_start and k == bid_type]
+    if type_recent:
+        return round(float(median(type_recent)), 4), f'최근90일 {bid_type} {len(type_recent)}건', len(type_recent)
+
+    type_all = [r for _, k, _, r in samples if k == bid_type]
+    if type_all:
+        return round(float(median(type_all)), 4), f'전체 {bid_type} {len(type_all)}건', len(type_all)
+
+    all_rates = [r for _, _, _, r in samples]
+    if all_rates:
+        return round(float(median(all_rates)), 4), f'전체이력 {len(all_rates)}건', len(all_rates)
+
+    return DEFAULT_RECOMMENDATION_RATE, '기본값', 0
 
 
-def parse_api_number(value):
-    try:
-        text = str(value if value is not None else '').replace(',', '').replace('%', '').strip()
-        if text.lower() in ('', 'nan', 'none', '<na>'):
-            return None
-        number = float(text)
-        return number if np.isfinite(number) else None
-    except (TypeError, ValueError):
-        return None
+def build_daily_recommendations(today_df, existing_recommendations, history, as_of_date=None):
+    as_of_date = as_of_date or NOW.date()
+    recommendations = dict(existing_recommendations or {})
+    sources_by_bid = {}
+    type_summary = {}
+
+    for bt in ('공사', '용역', '물품', '국방'):
+        rate, src, cnt = recommendation_rate_for(bt, history, as_of_date)
+        type_summary[bt] = {'rate': rate, 'source': src, 'count': cnt}
+
+    if today_df is not None and not today_df.empty:
+        for _, row in today_df.iterrows():
+            bid_no = str(row.get('공고번호') or '')
+            bid_type = str(row.get('구분') or '')
+            inst = str(row.get('수요기관') or '')
+            base = parse_api_number(row.get('기초금액'))
+            lower_rate = parse_api_number(row.get('하한율')) or 88.0
+            a_value = parse_api_number(row.get('A값')) or 0.0
+            if not bid_no:
+                continue
+            rate, src, _ = recommendation_rate_for(bid_type, history, as_of_date, inst)
+            sources_by_bid[bid_no] = src
+            if base and base > 0:
+                est = base * rate / 100.0
+                if a_value > 0 and est > a_value:
+                    amount = a_value + (est - a_value) * lower_rate / 100.0
+                else:
+                    amount = est * lower_rate / 100.0
+                recommendations[bid_no] = {'rate': rate, 'amount': round(amount)}
+            else:
+                recommendations[bid_no] = {'rate': rate, 'amount': 0}
+
+    return recommendations, sources_by_bid, {'by_type': type_summary, 'history_count': len(history)}
 
 
 def result_proximity(item):
@@ -320,23 +347,12 @@ def result_proximity(item):
 
 def render_opening_results(results):
     results = list(results or [])
-    recommended_results = [
-        item for item in results
-        if str(item.get('추천내역') or '').strip() not in ('', '-')
-    ]
-    hit_results = [
-        item for item in recommended_results
-        if '적중' in str(item.get('적중결과') or '')
-    ]
-    first_rank_hits = [
-        item for item in recommended_results
-        if '1순위' in str(item.get('적중결과') or '') and '적중' in str(item.get('적중결과') or '')
-    ]
-    near_hits = [
-        item for item in recommended_results
-        if '근접' in str(item.get('적중결과') or '')
-    ]
+    recommended_results = [item for item in results if str(item.get('추천내역') or '').strip() not in ('', '-')]
+    hit_results = [item for item in recommended_results if '적중' in str(item.get('적중결과') or '')]
+    first_rank_hits = [item for item in recommended_results if '1순위' in str(item.get('적중결과') or '') and '적중' in str(item.get('적중결과') or '')]
+    near_hits = [item for item in recommended_results if '근접' in str(item.get('적중결과') or '')]
     headers = ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '개찰예정가격', '실제 사정율', '추천 내역', '근접도', '1순위 적중')
+
     if recommended_results:
         hit_rate = len(hit_results) / len(recommended_results) * 100
         first_rank_rate = len(first_rank_hits) / len(recommended_results) * 100
@@ -365,16 +381,10 @@ def render_opening_results(results):
     for item in display_items:
         rate_val = parse_api_number(item.get('사정율'))
         cells = (
-            item.get('개찰일시', ''),
-            item.get('구분', ''),
-            item.get('공고명', ''),
-            item.get('수요기관', ''),
-            fmt_num(item.get('기초금액')),
-            fmt_num(item.get('개찰예정가격')),
+            item.get('개찰일시', ''), item.get('구분', ''), item.get('공고명', ''), item.get('수요기관', ''),
+            fmt_num(item.get('기초금액')), fmt_num(item.get('개찰예정가격')),
             f'{rate_val:.4f}%' if rate_val is not None else '-',
-            item.get('추천내역', '-'),
-            result_proximity(item),
-            item.get('적중결과', '-'),
+            item.get('추천내역', '-'), result_proximity(item), item.get('적중결과', '-'),
         )
         rows.append('<tr>' + ''.join(f'<td>{escape(str(v or "-"))}</td>' for v in cells) + '</tr>')
     if not rows:
@@ -383,9 +393,11 @@ def render_opening_results(results):
     return summary + fallback_note + f'<div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
 
 
-def build_html(today_df, recommendations=None, results=None, recommendation_info=None, updated_at=None):
+def build_html(today_df, recommendations=None, sources_by_bid=None, results=None, recommendation_info=None, updated_at=None):
     updated_at = updated_at or NOW
-    headers = ['구분', '공고번호', '공고명', '수요기관', '업종제한', '지역', '기초금액', '하한율', 'A값', '1순위 추천 사정율', '1순위 추천 투찰가', '마감일시', '링크', '추론근거', '공고서 확인', '적격심사']
+    sources_by_bid = sources_by_bid or {}
+    # 1순위 추천 사정율, 1순위 추천 투찰가 열 삭제 (공고명 셀에 파란색으로 통합 표시)
+    headers = ['구분', '공고번호', '공고명', '수요기관', '업종제한', '지역', '기초금액', '하한율', 'A값', '마감일시', '링크', '추론근거', '공고서 확인', '적격심사']
     ths = ''.join(f'<th>{escape(h)}</th>' for h in headers)
     trs = []
 
@@ -414,20 +426,33 @@ def build_html(today_df, recommendations=None, results=None, recommendation_info
             url = str(r.get('URL') or G2B_HOME)
             rec = (recommendations or {}).get(bno, {})
             rec_rate = f'{float(rec["rate"]):.4f}%' if rec.get('rate') is not None else '-'
-            rec_amt = fmt_num(rec['amount']) if rec.get('amount') is not None else '-'
+            rec_amt = f'{fmt_num(rec["amount"])}원' if rec.get('amount') is not None else '-'
+            rec_inline = f'<span class="recommendation-inline">1순위 추천 {escape(rec_rate)} · {escape(rec_amt)}</span>'
+            reason = sources_by_bid.get(bno) or '기본값'
             is_soonest = soonest_key is not None and deadline_sort_key(due) == soonest_key
             badge = '<span class="soonest-badge">최단마감</span>' if is_soonest else ''
             cells = [
-                f'<td>{escape(bt)}</td>', f'<td>{escape(bno)}</td>', f'<td class="title">{escape(title)}</td>',
-                f'<td>{escape(inst)}</td>', f'<td class="license">{escape(lic)}</td>', f'<td>{escape(reg)}</td>',
-                f'<td class="num">{fmt_num(amt)}</td>', f'<td class="num">{lr:.2f}%</td>', f'<td class="num">{fmt_num(aval)}</td>',
-                f'<td class="num">{rec_rate}</td>', f'<td class="num">{rec_amt}</td>', f'<td>{escape(due)}{badge}</td>',
+                f'<td>{escape(bt)}</td>',
+                f'<td>{escape(bno)}</td>',
+                f'<td class="title">{escape(title)}{rec_inline}</td>',
+                f'<td>{escape(inst)}</td>',
+                f'<td class="license">{escape(lic)}</td>',
+                f'<td>{escape(reg)}</td>',
+                f'<td class="num">{fmt_num(amt)}</td>',
+                f'<td class="num">{lr:.2f}%</td>',
+                f'<td class="num">{fmt_num(aval)}</td>',
+                f'<td>{escape(due)}{badge}</td>',
                 f'<td><a href="{escape(url)}" target="_blank" rel="noopener">보기</a></td>',
-                '<td>-</td>', '<td>미확인</td>', '<td>-</td>',
+                f'<td>{escape(reason)}</td>',
+                '<td>미확인</td>',
+                '<td>-</td>',
             ]
             row_cls = ' class="soonest-row"' if is_soonest else ''
             trs.append(f'<tr{row_cls}>' + ''.join(cells) + '</tr>')
 
+    by_type = (recommendation_info or {}).get('by_type') or {}
+    summary_parts = [f'{k}: {v["rate"]:.4f}% ({v["source"]})' for k, v in by_type.items() if v.get('rate') is not None]
+    rec_banner = ' · '.join(summary_parts) if summary_parts else '개찰이력 없음(기본값)'
     results_html = render_opening_results(results or [])
     return f"""<!doctype html>
 <html lang="ko">
@@ -442,14 +467,17 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 .bid-table th,.bid-table td{{border:1px solid #94a3b8;padding:8px 7px;font-size:14px;vertical-align:middle}}
 .bid-table th{{background:#0f172a;color:#fff;border-bottom:2px solid #0f172a;text-align:left}}
 .bid-table td.num{{text-align:right;white-space:nowrap}}
+.recommendation-inline{{display:block;margin-top:4px;color:#1d4ed8;font-weight:700;font-size:13px}}
 .soonest-row td{{background:#fef2f2;color:#7f1d1d;font-weight:800}}
 .soonest-badge{{display:inline-block;margin-left:6px;padding:2px 6px;border-radius:4px;background:#dc2626;color:#fff;font-size:11px;font-weight:800}}
 .recommendation-summary{{padding:10px 12px;background:#eff6ff;border-left:4px solid #2563eb;margin-bottom:8px}}
 .fallback-note{{margin:6px 0 10px;padding:8px 12px;background:#fffbeb;border-left:4px solid #d97706;color:#78350f;font-size:13px}}
+.rec-banner{{padding:8px 12px;background:#f1f5f9;border-left:4px solid #0f766e;margin-bottom:12px;font-size:13px}}
 </style>
 </head>
 <body>
 <p>마지막 업데이트: {escape(updated_at.strftime('%Y-%m-%d %H:%M KST'))} (일주일 이내 마감 기준)</p>
+<div class="rec-banner"><strong>공종별 사정율 추론 기준:</strong> {escape(rec_banner)}</div>
 <h2>오늘의 입찰공고</h2>
 {bid_collect.unverified_box()}
 <table id="todayBidTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>
@@ -467,7 +495,8 @@ def main():
     API_BLOCKED = False
     DEADLINE = None
 
-    recommendations, results = load_report_data()
+    excel_recs, excel_results = load_report_data()
+    history = load_openings_history()
     df = fetch_notices()
     FAILED.discard('getBidPblancListInfoPrtcptPsblRgn02')
     if FAILED:
@@ -475,11 +504,21 @@ def main():
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
         raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
 
+    recommendations, sources_by_bid, rec_info = build_daily_recommendations(df, excel_recs, history)
+    combined_results = list(excel_results)
+    for item in history:
+        if not any(
+            str(x.get('공고번호') or '') == str(item.get('공고번호') or '')
+            and str(x.get('개찰일시') or '') == str(item.get('개찰일시') or '')
+            for x in combined_results
+        ):
+            combined_results.append(item)
+
     updated_at = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
-    html = build_html(df, recommendations, results, {}, updated_at)
+    html = build_html(df, recommendations, sources_by_bid, combined_results, rec_info, updated_at)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
-    print(f'Wrote index.html at {updated_at:%Y-%m-%d %H:%M} KST', flush=True)
+    print(f'Wrote index.html at {updated_at:%Y-%m-%d %H:%M} KST (history: {len(history)})', flush=True)
 
 
 if __name__ == '__main__':
