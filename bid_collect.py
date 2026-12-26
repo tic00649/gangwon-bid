@@ -16,6 +16,11 @@ from notice_review import review_notice
 UNVERIFIED = []  # 지역을 확인하지 못한 공고(목록에는 넣지 않고 따로 안내)
 UA = {'User-Agent': 'Mozilla/5.0'}
 COMPANY_AREAS = ('강원', '강원도', '강원특별자치도')
+OTHER_REGION_MARKERS = (
+    '서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종',
+    '경기', '충북', '충남', '전북', '전남', '경북', '경남', '제주',
+    '전남광주통합특별시',
+)
 
 CACHE_DIR = Path('.cache')
 SEEN_BIDS_PATH = CACHE_DIR / 'seen_bids.json'
@@ -92,18 +97,27 @@ def work_ok(title, kind, licenses=''):
     return '전기공사' in t or '기계설비' in t
 
 
-# 2. 지역: 강원특별자치도 전체 또는 영월군만. 값이 없으면 None(공고서 확인 대상)
+# 2. 지역: 강원특별자치도 전체 또는 영월군만. 타지역만 있으면 '제외'
 def area_of(values):
     values = [v.strip() for v in values if v and v.strip() and '공고서' not in v and '참조' not in v]
     if not values:
         return None
     if any('영월' in v for v in values):
         return '강원특별자치도 영월군'
-    if any(v in COMPANY_AREAS for v in values):
+    if any(v in COMPANY_AREAS or v.startswith('강원') for v in values):
         return '강원특별자치도'
-    if any(v.startswith('전국') for v in values):
+    if any(v.startswith('전국') or '제한없음' in squash(v) for v in values):
         return '전국'
+    if any(marker in v for v in values for marker in OTHER_REGION_MARKERS):
+        return '제외'
     return '제외'
+
+
+def _has_non_gangwon_site(title, inst):
+    text = f'{title or ""} {inst or ""}'
+    if '영월' in text or '강원' in text:
+        return False
+    return any(marker in text for marker in OTHER_REGION_MARKERS)
 
 
 # 3. 시담 제외
@@ -178,6 +192,10 @@ def g2b(m, count, full_refresh=False):
             region = area_of(areas.get(bno, ()))
             if region == '제외':
                 count['타지역 제외(API)'] += 1
+                continue
+            inst_nm = it.get('dminsttNm') or it.get('ntceInsttNm') or ''
+            if region != '강원특별자치도 영월군' and _has_non_gangwon_site(it.get('bidNtceNm'), inst_nm):
+                count['타지역 제외(명칭)'] += 1
                 continue
 
             fp = _bid_fingerprint(kind, it, lic, region)
@@ -284,7 +302,6 @@ def row(kind, bno, title, inst, lic, region, amount, rate, a_value, close, url):
     }
 
 
-# 4. 국방부: 같은 기준
 def xml(m, op, params):
     r = m.SES.get(f'{m.URL_D}/{op}', params={'serviceKey': m.KEY, **params}, timeout=20)
     if r.status_code != 200:
@@ -366,7 +383,6 @@ def _extract_area_from_html(html_text):
 
 
 def page_area(m, url, d2b_cache, key, full_refresh=False, bno='', title=''):
-    """국방 공고 화면의 제한지역 표. 값이 없거나 못 읽으면 None."""
     now = int(time.time())
     if not full_refresh and key in d2b_cache:
         entry = d2b_cache[key]
@@ -410,13 +426,7 @@ def d2b(m, count, full_refresh=False):
                     break
         except Exception as ex:
             count['국방 API 실패'] += 1
-            print(
-                '국방 API 실패',
-                name,
-                type(ex).__name__,
-                str(ex)[:40] if isinstance(ex, RuntimeError) else '',
-                flush=True,
-            )
+            print('국방 API 실패', name, type(ex).__name__, flush=True)
         for d in items:
             title = first(d, 'cntrwkNm', 'bidNm', 'pblancNm', 'bidPblancNm', 'reprsntPrdlstNm')
             bno = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
@@ -431,14 +441,8 @@ def d2b(m, count, full_refresh=False):
                 q = {
                     k: d[k]
                     for k in (
-                        'pblancYear',
-                        'pblancSeCode',
-                        'pblancNo',
-                        'pblancOdr',
-                        'cntrwkNo',
-                        'dcsNo',
-                        'orntCode',
-                        'ntatPlanDate',
+                        'pblancYear', 'pblancSeCode', 'pblancNo', 'pblancOdr',
+                        'cntrwkNo', 'dcsNo', 'orntCode', 'ntatPlanDate',
                     )
                     if d.get(k)
                 }
@@ -466,17 +470,12 @@ def d2b(m, count, full_refresh=False):
                 continue
             rows.append(
                 row(
-                    '국방',
-                    bno,
-                    title,
+                    '국방', bno, title,
                     first(full, 'ornt', 'orntNm') or '국방부',
-                    full.get('lcnsLmttList', ''),
-                    region,
+                    full.get('lcnsLmttList', ''), region,
                     number(first(full, 'baseAmnt', 'bsicExpt', 'budgetAmount')),
                     number(full.get('scsbidLwltRt')) or 87.745,
-                    0.0,
-                    close,
-                    url or d2b_search_url(m, bno, title),
+                    0.0, close, url or d2b_search_url(m, bno, title),
                 )
             )
     _save_json(D2B_AREA_CACHE_PATH, d2b_cache)
@@ -487,17 +486,7 @@ def collect(m, full_refresh=False):
     count = Counter()
     UNVERIFIED.clear()
     rows = g2b(m, count, full_refresh=full_refresh) + d2b(m, count, full_refresh=full_refresh)
-    print(
-        '표시',
-        len(rows),
-        '| 국방',
-        sum(r['구분'] == '국방' for r in rows),
-        '| 미확인',
-        len(UNVERIFIED),
-        '|',
-        dict(count),
-        flush=True,
-    )
+    print('표시', len(rows), '| 국방', sum(r['구분'] == '국방' for r in rows), '| 미확인', len(UNVERIFIED), '|', dict(count), flush=True)
     df = pd.DataFrame(rows)
     if df.empty:
         return df
