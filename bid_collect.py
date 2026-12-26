@@ -407,42 +407,11 @@ def d2b_search_url(m, bno, title=''):
 
 
 def d2b_link(m, d, nego):
+    # D2B announceView.do / openNegoPlanView.do 딥링크가 세션·파라미터 불일치로 빈 화면이 뜨므로
+    # 공고번호 기반 검색·목록 진입 URL을 기본으로 사용한다.
     no = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
-    order = first(d, 'pblancOdr', 'rqstDegr', 'negnDegr')
-    cno = first(d, 'cntrwkNo', 'dcsNo', 'csrtNumb')
-    org = first(d, 'orntCode', 'dprtCode') or re.sub(r'[^A-Z].*', '', no or '')
     title = first(d, 'cntrwkNm', 'bidNm', 'pblancNm', 'bidPblancNm', 'reprsntPrdlstNm')
-
-    if nego:
-        day = re.sub(r'\D', '', first(d, 'ntatPlanDate', 'opengDt', 'prqudoPresentnClosDt'))[:8]
-        path = '/peb/openNego/openNegoPlanView.do'
-        p = {
-            'dprt_code': org,
-            'anmt_numb': no,
-            'negn_degr': order,
-            'csrt_numb': cno,
-            'ordr_year': (cno or day)[:4],
-            'negn_pldt': day,
-        }
-        extra = {'pageDivs': 'E', 'list_url': '/peb/bid/announceList.do'}
-        required = ('dprt_code', 'anmt_numb', 'negn_degr')
-    else:
-        path = '/peb/bid/announceView.do'
-        p = {
-            'dprt_code': org,
-            'anmt_divs': first(d, 'pblancSeCode', 'anmtDivs') or '1',
-            'anmt_numb': no,
-            'rqst_degr': order or '00',
-            'dcsn_numb': cno or no,
-            'rqst_year': first(d, 'pblancYear', 'rqstYear') or re.sub(r'\D', '', first(d, 'biddocPresentnClosDt', 'prqudoPresentnClosDt'))[:4],
-        }
-        extra = {'lv1_divs': 'PEB', 'lv2Divs': '1', 'pageDivs': 'E1'}
-        required = ('dprt_code', 'anmt_numb', 'dcsn_numb')
-
-    if not all(p.get(k) for k in required):
-        return d2b_search_url(m, no, title)
-    merged = {k: v for k, v in {**p, **extra}.items() if v}
-    return f'{m.D2B_HOME}{path}?{urlencode(merged)}'
+    return d2b_search_url(m, no, title)
 
 
 def _extract_area_from_html(html_text):
