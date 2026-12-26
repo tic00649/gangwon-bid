@@ -1,21 +1,75 @@
 """입찰공고 수집·판정. 기준은 이 파일 한 곳에만 둔다. (m = build_bid_site 모듈)"""
-import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from html import escape, unescape
+import json
+from pathlib import Path
+import re
+import time
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 import pandas as pd
-
 from notice_review import review_notice
 
 UNVERIFIED = []  # 지역을 확인하지 못한 공고(목록에는 넣지 않고 따로 안내)
 UA = {'User-Agent': 'Mozilla/5.0'}
 COMPANY_AREAS = ('강원', '강원도', '강원특별자치도')
 
+CACHE_DIR = Path('.cache')
+SEEN_BIDS_PATH = CACHE_DIR / 'seen_bids.json'
+NOTICE_CACHE_PATH = CACHE_DIR / 'notice_cache.json'
+D2B_AREA_CACHE_PATH = CACHE_DIR / 'd2b_area_cache.json'
+DEFAULT_TTL_SECONDS = 24 * 3600
+
 
 def squash(v):
     return re.sub(r'\s+', '', str(v or ''))
+
+
+def _load_json(path):
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+
+
+def _save_json(path, data):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
+
+
+def _bid_fingerprint(kind, it, lic, region):
+    payload = '|'.join([
+        str(kind or ''),
+        str(it.get('bidNtceNo') or ''),
+        str(it.get('bidNtceOrd') or '00'),
+        str(it.get('bidNtceNm') or ''),
+        str(it.get('bidClseDt') or ''),
+        str(it.get('opengDt') or ''),
+        str(it.get('presmptPrce') or ''),
+        str(it.get('bssamt') or ''),
+        str(lic or ''),
+        str(region or ''),
+    ])
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def _notice_key(it):
+    no = str(it.get('bidNtceNo') or '').strip()
+    ord_no = str(it.get('bidNtceOrd') or '00').strip()
+    url = str(it.get('bidNtceDtlUrl') or it.get('ntceSpecDocUrl1') or '').strip()
+    raw = f'{no}-{ord_no}|{url}'
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+
+
+def _d2b_key(bno, cno, close):
+    return f'{bno}|{cno}|{close}'
 
 
 # 1. 업무: 공사-전기공사·기계설비 / 용역-전기안전관리대행 / 물품-자동제어·계측제어
@@ -69,22 +123,55 @@ def number(v):
     return float(n) if pd.notna(n) and n > 0 else 0.0
 
 
-def g2b(m, count):
+def _review_notice_cached(it, ses, notice_cache, full_refresh=False):
+    key = _notice_key(it)
+    now = int(time.time())
+    if not full_refresh and key in notice_cache:
+        entry = notice_cache[key]
+        status = entry.get('status')
+        if status == 'ok':
+            return tuple(entry.get('value', ('skip', '', '캐시')))
+        if (now - int(entry.get('cached_at', 0))) < DEFAULT_TTL_SECONDS:
+            return tuple(entry.get('value', ('skip', '', '캐시')))
+    res = review_notice(it, ses)
+    status = res[0] if res else 'skip'
+    notice_cache[key] = {
+        'status': 'ok' if status in ('ok', 'no') else 'unknown',
+        'cached_at': now,
+        'value': list(res),
+    }
+    return res
+
+
+def g2b(m, count, full_refresh=False):
+    seen_bids = _load_json(SEEN_BIDS_PATH)
+    notice_cache = _load_json(NOTICE_CACHE_PATH)
+
     areas, licenses = {}, {}
     for r in bulk(m, 'getBidPblancListInfoPrtcptPsblRgn02', 40):
         areas.setdefault(str(r.get('bidNtceNo')), set()).add(str(r.get('prtcptPsblRgnNm') or ''))
     for r in bulk(m, 'getBidPblancListInfoLicenseLimit02', 40):
         licenses.setdefault(str(r.get('bidNtceNo')), set()).update(
-            str(r.get(k)) for k in ('lcnsLmtNm', 'permsnIndstrytyList') if r.get(k))
+            str(r.get(k)) for k in ('lcnsLmtNm', 'permsnIndstrytyList') if r.get(k)
+        )
+
     found, basis, seen = [], {}, set()
+    skipped_cached = 0
     for kind, suffix in (('공사', 'Cnstwk'), ('용역', 'Servc'), ('물품', 'Thng')):
         for it in bulk(m, f'getBidPblancListInfo{suffix}02', 30):
             bno = str(it.get('bidNtceNo') or '')
+            ord_no = str(it.get('bidNtceOrd') or '00')
+            dedup_key = f'{bno}-{ord_no}'
             lic = ', '.join(sorted(licenses.get(bno, ())))
-            if (not bno or bno in seen or m.is_failed_notice(it) or not m.is_open(it.get('bidClseDt'))
-                    or not work_ok(it.get('bidNtceNm'), kind, lic)):
+            if (
+                not bno
+                or dedup_key in seen
+                or m.is_failed_notice(it)
+                or not m.is_open(it.get('bidClseDt'))
+                or not work_ok(it.get('bidNtceNm'), kind, lic)
+            ):
                 continue
-            seen.add(bno)
+            seen.add(dedup_key)
             if sidam(it):
                 count['시담 제외'] += 1
                 continue
@@ -92,45 +179,109 @@ def g2b(m, count):
             if region == '제외':
                 count['타지역 제외(API)'] += 1
                 continue
-            found.append((kind, it, lic, region))
+
+            fp = _bid_fingerprint(kind, it, lic, region)
+            prev = seen_bids.get(dedup_key)
+            if not full_refresh and prev and prev.get('fp') == fp and prev.get('row') is not None:
+                skipped_cached += 1
+                cached_row = prev.get('row')
+                if cached_row == '__SKIP_NO__':
+                    count['타지역 제외(공고서)'] += 1
+                elif isinstance(cached_row, dict):
+                    found.append((kind, it, lic, region, cached_row))
+                continue
+
+            found.append((kind, it, lic, region, None))
+
         for b in bulk(m, f'getBidPblancListInfo{suffix}BsisAmount02', 20):
             basis[str(b.get('bidNtceNo'))] = b
 
-    # API에 지역이 없으면 공고서의 참가자격을 확인
-    todo = [x[1] for x in found if x[3] is None]
-    with ThreadPoolExecutor(6) as pool:
-        docs = dict(zip((str(i.get('bidNtceNo')) for i in todo),
-                        pool.map(lambda i: review_notice(i, m.SES), todo)))
+    todo = [x[1] for x in found if x[3] is None and x[4] is None]
+    docs = {}
+    if todo:
+        with ThreadPoolExecutor(6) as pool:
+            docs = dict(
+                zip(
+                    (str(i.get('bidNtceNo')) for i in todo),
+                    pool.map(lambda i: _review_notice_cached(i, m.SES, notice_cache, full_refresh=full_refresh), todo),
+                )
+            )
+
     rows = []
-    for kind, it, lic, region in found:
+    now = int(time.time())
+    for kind, it, lic, region, cached_row in found:
         bno = str(it.get('bidNtceNo'))
+        ord_no = str(it.get('bidNtceOrd') or '00')
+        dedup_key = f'{bno}-{ord_no}'
         url = str(it.get('bidNtceDtlUrl') or m.G2B_HOME)
+        fp = _bid_fingerprint(kind, it, lic, region)
+
+        if isinstance(cached_row, dict):
+            rows.append(cached_row)
+            continue
+
         if region is None:
-            status, label, why = docs[bno]
+            status, label, why = docs.get(bno, ('skip', '', '확인 불가'))
             if status == 'no':
                 count['타지역 제외(공고서)'] += 1
+                seen_bids[dedup_key] = {'fp': fp, 'updated_at': now, 'row': '__SKIP_NO__'}
                 continue
             if status != 'ok':
                 UNVERIFIED.append((kind, bno, str(it.get('bidNtceNm')), str(it.get('bidClseDt') or ''), url, why))
                 continue
             region = f'{label} · 확인'
+
         b = basis.get(bno, {})
         amount = number(b.get('bssamt') or it.get('bssamt')) or round(number(it.get('presmptPrce')) * 1.1)
         rate = number(it.get('sucsfbidLwltRate'))
         if not rate:
             hit = re.search(r'(\d{2}(?:\.\d+)?)', str(it.get('sucsfbidMthdNm') or ''))
             rate = float(hit.group(1)) if hit else 88.0
-        a_value = sum(number(b.get(k)) for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm'))
-        rows.append(row(kind, bno, it.get('bidNtceNm'), it.get('dminsttNm') or it.get('ntceInsttNm'), lic,
-                        region, amount, rate, a_value, it.get('bidClseDt'), url))
+        a_value = sum(
+            number(b.get(k))
+            for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm')
+        )
+        r_obj = row(
+            kind,
+            bno,
+            it.get('bidNtceNm'),
+            it.get('dminsttNm') or it.get('ntceInsttNm'),
+            lic,
+            region,
+            amount,
+            rate,
+            a_value,
+            it.get('bidClseDt'),
+            url,
+        )
+        rows.append(r_obj)
+        seen_bids[dedup_key] = {'fp': fp, 'updated_at': now, 'row': r_obj}
+
+    if skipped_cached:
+        count['캐시 스킵(G2B)'] += skipped_cached
+
+    _save_json(SEEN_BIDS_PATH, seen_bids)
+    _save_json(NOTICE_CACHE_PATH, notice_cache)
     return rows
 
 
 def row(kind, bno, title, inst, lic, region, amount, rate, a_value, close, url):
     inst = str(inst or '')
-    return {'구분': kind, '공고번호': bno, '공고명': str(title or ''), '수요기관': inst, '업종제한': lic[:150] or '확인 필요',
-            '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2,
-            '기초금액': amount, '하한율': rate, 'A값': a_value, '마감일시': str(close or ''), 'URL': url, '상세내용': ''}
+    return {
+        '구분': kind,
+        '공고번호': bno,
+        '공고명': str(title or ''),
+        '수요기관': inst,
+        '업종제한': lic[:150] or '확인 필요',
+        '지역': region,
+        '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2,
+        '기초금액': amount,
+        '하한율': rate,
+        'A값': a_value,
+        '마감일시': str(close or ''),
+        'URL': url,
+        '상세내용': '',
+    }
 
 
 # 4. 국방부: 같은 기준
@@ -154,26 +305,54 @@ def d2b_link(m, d, nego):
     if nego:
         day = re.sub(r'\D', '', first(d, 'ntatPlanDate', 'opengDt', 'prqudoPresentnClosDt'))[:8]
         path = '/peb/openNego/openNegoPlanView.do'
-        p = {'dprt_code': org, 'anmt_numb': no, 'negn_degr': order, 'csrt_numb': cno, 'ordr_year': (cno or day)[:4], 'negn_pldt': day}
+        p = {
+            'dprt_code': org,
+            'anmt_numb': no,
+            'negn_degr': order,
+            'csrt_numb': cno,
+            'ordr_year': (cno or day)[:4],
+            'negn_pldt': day,
+        }
         extra = {'pageDivs': 'E', 'list_url': '/peb/bid/announceList.do'}
     else:
         path = '/peb/bid/announceView.do'
-        p = {'dprt_code': org, 'anmt_divs': d.get('pblancSeCode'), 'anmt_numb': no, 'rqst_degr': order, 'dcsn_numb': cno, 'rqst_year': d.get('pblancYear')}
+        p = {
+            'dprt_code': org,
+            'anmt_divs': d.get('pblancSeCode'),
+            'anmt_numb': no,
+            'rqst_degr': order,
+            'dcsn_numb': cno,
+            'rqst_year': d.get('pblancYear'),
+        }
         extra = {'lv1_divs': 'PEB', 'lv2Divs': '1', 'pageDivs': 'E1'}
-    return f'{m.D2B_HOME}{path}?{urlencode({**p, **extra})}' if all(p.values()) else ''
+    merged = {k: v for k, v in {**p, **extra}.items() if v}
+    return f'{m.D2B_HOME}{path}?{urlencode(merged)}' if all(p.values()) else ''
 
 
-def page_area(m, url):
+def page_area(m, url, d2b_cache, key, full_refresh=False):
     """국방 공고 화면의 제한지역 표. 값이 없거나 못 읽으면 None."""
+    now = int(time.time())
+    if not full_refresh and key in d2b_cache:
+        entry = d2b_cache[key]
+        if entry.get('region') is not None:
+            return entry.get('region')
+        if (now - int(entry.get('cached_at', 0))) < DEFAULT_TTL_SECONDS:
+            return None
     try:
         text = re.sub(r'(?s)<(script|style)[^>]*>.*?</\1>|<[^>]+>', ' ', m.SES.get(url, headers=UA, timeout=20).text)
-        hit = re.search(r'제한\s*지역\s*(?:지역\s*[1-5]\s*)+(.*?)(?=첨부\s*서류|문의처)', ' '.join(unescape(text).split()))
-        return area_of(re.findall(r'([가-힣][가-힣 ]*?)\s*\[\d+\]', hit.group(1))) if hit else None
+        hit = re.search(
+            r'제한\s*지역\s*(?:지역\s*[1-5]\s*)+(.*?)(?=첨부\s*서류|문의처)',
+            ' '.join(unescape(text).split()),
+        )
+        region = area_of(re.findall(r'([가-힣][가-힣 ]*?)\s*\[\d+\]', hit.group(1))) if hit else None
     except Exception:
-        return None
+        region = None
+    d2b_cache[key] = {'region': region, 'cached_at': now}
+    return region
 
 
-def d2b(m, count):
+def d2b(m, count, full_refresh=False):
+    d2b_cache = _load_json(D2B_AREA_CACHE_PATH)
     rows, seen = [], set()
     for name in ('FcltyCmpetBidPblanc', 'FcltyOthbcVltrnNtatPlan', 'DmstcCmpetBidPblanc', 'DmstcOthbcVltrnNtatPlan'):
         items = []
@@ -185,18 +364,38 @@ def d2b(m, count):
                     break
         except Exception as ex:
             count['국방 API 실패'] += 1
-            print('국방 API 실패', name, type(ex).__name__, str(ex)[:40] if isinstance(ex, RuntimeError) else '', flush=True)
+            print(
+                '국방 API 실패',
+                name,
+                type(ex).__name__,
+                str(ex)[:40] if isinstance(ex, RuntimeError) else '',
+                flush=True,
+            )
         for d in items:
             title = first(d, 'cntrwkNm', 'bidNm', 'pblancNm', 'bidPblancNm', 'reprsntPrdlstNm')
             bno = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
-            key = (bno, first(d, 'cntrwkNo', 'dcsNo'))
+            cno = first(d, 'cntrwkNo', 'dcsNo')
+            key = (bno, cno)
             close = first(d, 'biddocPresentnClosDt', 'prqudoPresentnClosDt')
             if not bno or key in seen or not m.is_open(close) or not work_ok(title, '국방'):
                 continue
             seen.add(key)
             det = {}
             try:
-                q = {k: d[k] for k in ('pblancYear', 'pblancSeCode', 'pblancNo', 'pblancOdr', 'cntrwkNo', 'dcsNo', 'orntCode', 'ntatPlanDate') if d.get(k)}
+                q = {
+                    k: d[k]
+                    for k in (
+                        'pblancYear',
+                        'pblancSeCode',
+                        'pblancNo',
+                        'pblancOdr',
+                        'cntrwkNo',
+                        'dcsNo',
+                        'orntCode',
+                        'ntatPlanDate',
+                    )
+                    if d.get(k)
+                }
                 det = next(iter(xml(m, f'get{name}Detail', q)[1]), {})
             except Exception as ex:
                 print('국방 상세 실패', bno, type(ex).__name__, flush=True)
@@ -204,7 +403,10 @@ def d2b(m, count):
             if sidam(full) or not work_ok(title, '국방', full.get('lcnsLmttList', '')):
                 continue
             url = d2b_link(m, full, 'Ntat' in name)
-            region = area_of(re.split(r'[\^,|]', full.get('areaLmttList', ''))) or (page_area(m, url) if url else None)
+            cache_key = _d2b_key(bno, cno, close)
+            region = area_of(re.split(r'[\^,|]', full.get('areaLmttList', ''))) or (
+                page_area(m, url, d2b_cache, cache_key, full_refresh=full_refresh) if url else None
+            )
             if region == '제외':
                 count['타지역 제외(국방)'] += 1
                 continue
@@ -214,17 +416,40 @@ def d2b(m, count):
             digits = re.sub(r'\D', '', close)
             if len(digits) >= 12:
                 close = f'{digits[:4]}-{digits[4:6]}-{digits[6:8]} {digits[8:10]}:{digits[10:12]}'
-            rows.append(row('국방', bno, title, first(full, 'ornt', 'orntNm') or '국방부', full.get('lcnsLmttList', ''), region,
-                            number(first(full, 'baseAmnt', 'bsicExpt', 'budgetAmount')), number(full.get('scsbidLwltRt')) or 87.745, 0.0, close, url or m.D2B_HOME))
+            rows.append(
+                row(
+                    '국방',
+                    bno,
+                    title,
+                    first(full, 'ornt', 'orntNm') or '국방부',
+                    full.get('lcnsLmttList', ''),
+                    region,
+                    number(first(full, 'baseAmnt', 'bsicExpt', 'budgetAmount')),
+                    number(full.get('scsbidLwltRt')) or 87.745,
+                    0.0,
+                    close,
+                    url or m.D2B_HOME,
+                )
+            )
+    _save_json(D2B_AREA_CACHE_PATH, d2b_cache)
     return rows
 
 
-def collect(m):
-    from collections import Counter
+def collect(m, full_refresh=False):
     count = Counter()
     UNVERIFIED.clear()
-    rows = g2b(m, count) + d2b(m, count)
-    print('표시', len(rows), '| 국방', sum(r['구분'] == '국방' for r in rows), '| 미확인', len(UNVERIFIED), '|', dict(count), flush=True)
+    rows = g2b(m, count, full_refresh=full_refresh) + d2b(m, count, full_refresh=full_refresh)
+    print(
+        '표시',
+        len(rows),
+        '| 국방',
+        sum(r['구분'] == '국방' for r in rows),
+        '| 미확인',
+        len(UNVERIFIED),
+        '|',
+        dict(count),
+        flush=True,
+    )
     df = pd.DataFrame(rows)
     if df.empty:
         return df
@@ -234,9 +459,11 @@ def collect(m):
 
 def table(items):
     trs = ''.join(
-        f'<tr><td>{kind}</td><td>{escape(bno)}</td><td><a href="{escape(url)}" target="_blank" rel="noopener">{escape(title)}</a></td>'
+        f'<tr><td>{kind}</td><td>{escape(bno)}</td>'
+        f'<td><a href="{escape(url)}" target="_blank" rel="noopener">{escape(title)}</a></td>'
         f'<td>{escape(close)}</td><td>{escape(why[:60])}</td></tr>'
-        for kind, bno, title, close, url, why in sorted(items, key=lambda x: x[3]))
+        for kind, bno, title, close, url, why in sorted(items, key=lambda x: x[3])
+    )
     return f'<div style="overflow-x:auto"><table><tr><th>구분</th><th>공고번호</th><th>공고명</th><th>마감</th><th>사유</th></tr>{trs}</table></div>'
 
 
@@ -244,10 +471,14 @@ def unverified_box():
     out = ''
     mil = [x for x in UNVERIFIED if x[0] == '국방']
     rest = [x for x in UNVERIFIED if x[0] != '국방']
-    if mil:  # 국방은 항상 보이게
-        out += (f'<section style="margin:16px 0"><h3>국방부 공고 · 제한지역 직접 확인 필요 {len(mil)}건</h3>'
-                f'<p>참여 가능 여부가 확인되지 않았습니다. 국방전자조달에서 공고번호로 제한지역을 확인하세요.</p>{table(mil)}</section>')
+    if mil:
+        out += (
+            f'<section style="margin:16px 0"><h3>국방부 공고 · 제한지역 직접 확인 필요 {len(mil)}건</h3>'
+            f'<p>참여 가능 여부가 확인되지 않았습니다. 국방전자조달에서 공고번호로 제한지역을 확인하세요.</p>{table(mil)}</section>'
+        )
     if rest:
-        out += (f'<details style="margin:16px 0"><summary>참가지역 미확인 공고 {len(rest)}건 (위 목록에서 제외, 눌러서 확인)</summary>'
-                f'{table(rest)}</details>')
+        out += (
+            f'<details style="margin:16px 0"><summary>참가지역 미확인 공고 {len(rest)}건 (위 목록에서 제외, 눌러서 확인)</summary>'
+            f'{table(rest)}</details>'
+        )
     return out
