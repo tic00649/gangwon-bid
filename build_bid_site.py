@@ -37,6 +37,12 @@ DEFAULT_RECOMMENDATION_RATE = 99.4607
 D2B_HOME = 'https://' + 'www.d2b.go.kr'
 G2B_HOME = 'https://' + 'www.g2b.go.kr'
 
+# 429 요청 제한 시 전체 빌드를 중단하지 않고 허용할 비치명 API 목록
+NON_FATAL_429_OPS = {
+    'getBidPblancListInfoPrtcptPsblRgn02',
+    'getBidPblancListInfoLicenseLimit02',
+}
+
 FAILED = set()
 DIAG = dict()
 BLOCKED_OPS = set()
@@ -70,7 +76,7 @@ def call_api(url, params, max_pages=10):
         succeeded = False
         last_error = ''
         stop_paging = False
-        for attempt in range(1, 3):
+        for attempt in range(1, 4):  # 최대 3회 재시도(429 백오프 강화)
             if DEADLINE and time.time() > DEADLINE:
                 FAILED.add(op)
                 return out
@@ -83,14 +89,16 @@ def call_api(url, params, max_pages=10):
                 if r.status_code != 200:
                     last_error = f'HTTP {r.status_code}'
                     if r.status_code == 429:
-                        if attempt < 2:
-                            time.sleep(5)
+                        if attempt < 3:
+                            wait_sec = attempt * 8
+                            print(f'HTTP 429 {op}: {wait_sec}초 대기 후 재시도 ({attempt}/3)', flush=True)
+                            time.sleep(wait_sec)
                             continue
                         BLOCKED_OPS.add(op)
-                        diag(op, 0, 'HTTP 429: 요청 제한')
+                        diag(op, 0, 'HTTP 429: 요청 제한(해당 API 건너뜀)')
                         FAILED.add(op)
                         return out
-                    if attempt < 2:
+                    if attempt < 3:
                         time.sleep(attempt * 2)
                         continue
                     diag(op, 0, f'HTTP {r.status_code}')
@@ -100,7 +108,7 @@ def call_api(url, params, max_pages=10):
                     resp = r.json().get('response') or {}
                 except ValueError:
                     last_error = 'JSON 아님'
-                    if attempt < 2:
+                    if attempt < 3:
                         time.sleep(attempt * 2)
                         continue
                     diag(op, 0, 'JSON 아님')
@@ -128,11 +136,11 @@ def call_api(url, params, max_pages=10):
                 stop_paging = len(out) >= total
                 if p == max_pages and not stop_paging:
                     FAILED.add(op)
-                time.sleep(0.3)
+                time.sleep(0.55)
                 break
             except Exception as ex:
                 last_error = type(ex).__name__
-                if attempt < 2:
+                if attempt < 3:
                     time.sleep(attempt * 2)
                     continue
                 diag(op, 0, last_error)
@@ -455,7 +463,7 @@ def render_opening_results(results):
     return summary + fallback_note + f'<div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
 
 
-def build_html(today_df, recommendations=None, sources_by_bid=None, results=None, recommendation_info=None, updated_at=None):
+def build_html(today_df, recommendations=None, sources_by_bid=None, results=None, recommendation_info=None, updated_at=None, partial_warning=''):
     updated_at = updated_at or NOW
     sources_by_bid = sources_by_bid or {}
     headers = ['구분', '공고번호', '공고명', '수요기관', '업종제한', '지역', '기초금액', '하한율', 'A값', '마감일시', '링크', '추론근거', '공고서 확인', '적격심사']
@@ -524,6 +532,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
     by_type = (recommendation_info or {}).get('by_type') or {}
     summary_parts = [f'{k}: {v["rate"]:.4f}% ({v["source"]})' for k, v in by_type.items() if v.get('rate') is not None]
     rec_banner = ' · '.join(summary_parts) if summary_parts else '개찰이력 없음(기본값)'
+    warn_html = f'<p class="fallback-note">{escape(partial_warning)}</p>' if partial_warning else ''
     results_html = render_opening_results(results or [])
     return f"""<!doctype html>
 <html lang="ko">
@@ -552,6 +561,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 <body>
 <p>마지막 업데이트: {escape(updated_at.strftime('%Y-%m-%d %H:%M KST'))} (일주일 이내 마감 기준)</p>
 <div class="rec-banner"><strong>공종별 사정율 추론 기준:</strong> {escape(rec_banner)}</div>
+{warn_html}
 <h2>오늘의 입찰공고</h2>
 {bid_collect.unverified_box()}
 <table id="todayBidTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>
@@ -606,11 +616,19 @@ def main():
     excel_recs, excel_results = load_report_data()
     history = load_openings_history()
     df = fetch_notices()
-    FAILED.discard('getBidPblancListInfoPrtcptPsblRgn02')
-    if FAILED:
-        for name in sorted(FAILED):
+
+    fatal_failed = sorted(op for op in FAILED if op not in NON_FATAL_429_OPS)
+    non_fatal_failed = sorted(op for op in FAILED if op in NON_FATAL_429_OPS)
+    if fatal_failed:
+        for name in fatal_failed:
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
         raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
+
+    partial_warning = ''
+    if non_fatal_failed:
+        details = ', '.join(f"{n}({DIAG.get(n, {}).get('오류') or '429'})" for n in non_fatal_failed)
+        partial_warning = f'일부 부가 API 요청 제한으로 캐시/부분 데이터로 갱신됨: {details}'
+        print('경고(비치명 API 제한):', partial_warning, flush=True)
 
     recommendations, sources_by_bid, rec_info = build_daily_recommendations(df, excel_recs, history)
     combined_results = list(excel_results)
@@ -623,7 +641,7 @@ def main():
             combined_results.append(item)
 
     updated_at = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
-    html = build_html(df, recommendations, sources_by_bid, combined_results, rec_info, updated_at)
+    html = build_html(df, recommendations, sources_by_bid, combined_results, rec_info, updated_at, partial_warning=partial_warning)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
     print(f'Wrote index.html at {updated_at:%Y-%m-%d %H:%M} KST (history: {len(history)})', flush=True)
