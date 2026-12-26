@@ -375,9 +375,12 @@ def fetch_notices():
                     diag('공고서 확인 완료', 1)
                 else:
                     diag('공고서 미확인', 1, evidence)
-                    if region in (None, '전국', '확인필요'):
-                        continue
-            if region is None:
+                    if region == '전국':
+                        region = '전국 · 미확인'
+                    elif region == '확인필요':
+                        region = '지역 미확인'
+            if region is None or str(region).startswith('확인필요 ('):  # 타 시·도 제한
+                diag('타지역 제외', 1)
                 continue
             bi = basis.get(bno, {})
             br, pr = pd.to_numeric(bi.get('bssamt') or it.get('bssamt'), errors='coerce'), pd.to_numeric(it.get('presmptPrce'), errors='coerce')
@@ -392,6 +395,11 @@ def fetch_notices():
             rows.append({'구분': bt, '공고번호': bno, '공고명': str(it.get('bidNtceNm', '')), '수요기관': inst, '업종제한': ', '.join(sorted(lic_map.get(bno, set())))[:150] or '확인 필요', '지역': region, '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2, '기초금액': amt, '하한율': float(lr), 'A값': aval, '마감일시': str(it.get('bidClseDt', '')), 'URL': str(it.get('bidNtceDtlUrl') or G2B_HOME), '상세내용': ''})
     for name, d in DIAG.items():  # 공고서 확인 결과를 실행 기록에 남김
         if name.startswith('공고서'): print(name, d['건수'], d['오류'], flush=True)
+    print('지역 API 조회', len(rgn_map), '건', '(실패)' if rgn_op in FAILED else '', flush=True)
+    for name, d in DIAG.items():  # 단계별 건수를 실행 기록에 남김
+        if not name.startswith('공고서 타지역'):
+            print('점검', name, d['건수'], d['오류'], flush=True)
+    print('표시 공고', len(rows), '건', flush=True)
     df = pd.DataFrame(rows)
     if df.empty: return df
     df['yw'] = df.apply(lambda x: 0 if '영월' in str(x['수요기관']) + str(x['지역']) + str(x['공고명']) else 1, axis=1)
