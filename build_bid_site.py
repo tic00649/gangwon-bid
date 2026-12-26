@@ -6,7 +6,9 @@ from statistics import median
 from urllib.parse import unquote, urlencode
 from openpyxl import load_workbook
 
+import logging
 import bid_collect
+logging.getLogger('pypdf').setLevel(logging.ERROR)  # PDF 경고 숨김
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
 KW_MAP = {
@@ -64,6 +66,7 @@ def get_ranges(days):
 FAILED = set()
 DIAG = dict()
 API_BLOCKED = False
+DEADLINE = None  # 개찰자료 조회에 쓸 수 있는 마지막 시각
 
 def diag(name, count=0, note=''):
     d = DIAG.setdefault(name, {'항목': name, '건수': 0, '오류': ''})
@@ -85,6 +88,9 @@ def call_api(url, params, max_pages=10):
         last_error = ''
         stop_paging = False
         for attempt in range(1, 3):  # 최대 2회만 재시도
+            if DEADLINE and time.time() > DEADLINE:
+                FAILED.add(op)
+                return out
             try:
                 r = SES.get(
                     url,
@@ -468,7 +474,7 @@ def backfill_openings(agencies, history, days=BACKFILL_DAYS, max_details=BACKFIL
     known = {(str(x.get('공고번호') or ''), str(x.get('공고차수') or '')) for x in history}
     records, used, end = [], 0, NOW.date() - timedelta(days=1)
     first_day = NOW.date() - timedelta(days=days)
-    while wanted and end >= first_day and used < max_details and not API_BLOCKED:
+    while wanted and end >= first_day and used < max_details and not API_BLOCKED and not (DEADLINE and time.time() > DEADLINE):
         start = max(end - timedelta(days=6), first_day)
         for bid_type, (suffix, detail_operation) in OPENING_ENDPOINTS.items():
             items = call_api(f'{URL_S}/getOpengResultListInfo{suffix}', {
@@ -1254,15 +1260,19 @@ def main():
         for name in sorted(FAILED):
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
         raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
+    # 개찰자료는 부가 기능: 최대 5분만 쓰고, 실패해도 홈페이지는 갱신한다
+    global DEADLINE
+    DEADLINE = time.time() + 300
     yesterday_openings = fetch_yesterday_openings()
     if FAILED:
-        raise RuntimeError('전일 개찰자료 수집에 실패하여 기존 페이지와 추천금액을 보존합니다.')
+        print('전일 개찰자료 일부 실패: 저장된 자료를 사용합니다.', sorted(FAILED), flush=True)
+    FAILED.clear()
     opening_history = merge_openings_history(load_openings_history(), yesterday_openings)
-    # 180일 보충은 부가 기능이므로 실패해도 홈페이지 갱신은 계속한다
     API_BLOCKED = False
     agencies = set(df['수요기관'].dropna().astype(str)) if not df.empty and '수요기관' in df else set()
     backfilled = backfill_openings(agencies, opening_history) if agencies else []
     FAILED.clear()
+    DEADLINE = None
     opening_history = merge_openings_history(opening_history, backfilled)
     if yesterday_openings or backfilled:
         save_openings_history(opening_history)
