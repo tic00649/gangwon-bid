@@ -232,12 +232,22 @@ def collect(m):
     return df.sort_values(['yw', '마감일시']).drop(columns=['yw']).reset_index(drop=True)
 
 
-def unverified_box():
-    if not UNVERIFIED:
-        return ''
+def table(items):
     trs = ''.join(
         f'<tr><td>{kind}</td><td>{escape(bno)}</td><td><a href="{escape(url)}" target="_blank" rel="noopener">{escape(title)}</a></td>'
         f'<td>{escape(close)}</td><td>{escape(why[:60])}</td></tr>'
-        for kind, bno, title, close, url, why in sorted(UNVERIFIED, key=lambda x: x[3]))
-    return (f'<details style="margin:16px 0"><summary>참가지역 미확인 공고 {len(UNVERIFIED)}건 (위 목록에서 제외, 눌러서 확인)</summary>'
-            f'<div style="overflow-x:auto"><table><tr><th>구분</th><th>공고번호</th><th>공고명</th><th>마감</th><th>사유</th></tr>{trs}</table></div></details>')
+        for kind, bno, title, close, url, why in sorted(items, key=lambda x: x[3]))
+    return f'<div style="overflow-x:auto"><table><tr><th>구분</th><th>공고번호</th><th>공고명</th><th>마감</th><th>사유</th></tr>{trs}</table></div>'
+
+
+def unverified_box():
+    out = ''
+    mil = [x for x in UNVERIFIED if x[0] == '국방']
+    rest = [x for x in UNVERIFIED if x[0] != '국방']
+    if mil:  # 국방은 항상 보이게
+        out += (f'<section style="margin:16px 0"><h3>국방부 공고 · 제한지역 직접 확인 필요 {len(mil)}건</h3>'
+                f'<p>참여 가능 여부가 확인되지 않았습니다. 국방전자조달에서 공고번호로 제한지역을 확인하세요.</p>{table(mil)}</section>')
+    if rest:
+        out += (f'<details style="margin:16px 0"><summary>참가지역 미확인 공고 {len(rest)}건 (위 목록에서 제외, 눌러서 확인)</summary>'
+                f'{table(rest)}</details>')
+    return out
