@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 import pandas as pd
+from openpyxl import load_workbook
 from notice_review import review_notice
 
 UNVERIFIED = []  # 지역을 확인하지 못한 공고(목록에는 넣지 않고 따로 안내)
@@ -18,8 +19,8 @@ UA = {'User-Agent': 'Mozilla/5.0'}
 COMPANY_AREAS = ('강원', '강원도', '강원특별자치도')
 OTHER_REGION_MARKERS = (
     '서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종',
-    '경기', '충북', '충남', '전북', '전남', '경북', '경남', '제주',
-    '전남광주통합특별시',
+    '경기', '충북', '충남', '충청남도', '충청북도', '전북', '전남', '전라남도', '전라북도',
+    '경북', '경남', '경상북도', '경상남도', '제주', '부여', '전남광주통합특별시',
 )
 GANGWON_OTHER_SIGUNGU = (
     '춘천시', '원주시', '강릉시', '동해시', '태백시', '속초시', '삼척시',
@@ -30,6 +31,8 @@ CACHE_DIR = Path('.cache')
 SEEN_BIDS_PATH = CACHE_DIR / 'seen_bids.json'
 NOTICE_CACHE_PATH = CACHE_DIR / 'notice_cache.json'
 D2B_AREA_CACHE_PATH = CACHE_DIR / 'd2b_area_cache.json'
+AREA_SNAP_PATH = CACHE_DIR / 'areas_snapshot.json'
+LIC_SNAP_PATH = CACHE_DIR / 'licenses_snapshot.json'
 DEFAULT_TTL_SECONDS = 24 * 3600
 
 
@@ -51,6 +54,36 @@ def _save_json(path, data):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     tmp.replace(path)
+
+
+def _load_excel_snapshots():
+    area_map, lic_map = {}, {}
+    path = Path('latest_bid_report.xlsx')
+    if not path.exists():
+        return area_map, lic_map
+    try:
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            if '오늘의_입찰공고' in wb.sheetnames:
+                ws = wb['오늘의_입찰공고']
+                rows = ws.iter_rows(values_only=True)
+                headers = next(rows, None) or ()
+                idx = {str(h): i for i, h in enumerate(headers)}
+                for r in rows:
+                    bno = str(r[idx['공고번호']] or '').strip() if '공고번호' in idx else ''
+                    if not bno:
+                        continue
+                    reg = str(r[idx['지역']] or '').strip() if '지역' in idx else ''
+                    lic = str(r[idx['업종제한']] or '').strip() if '업종제한' in idx else ''
+                    if reg and '확인' not in reg:
+                        area_map.setdefault(bno, set()).add(reg)
+                    if lic and lic != '확인 필요':
+                        lic_map.setdefault(bno, set()).add(lic)
+        finally:
+            wb.close()
+    except Exception:
+        pass
+    return area_map, lic_map
 
 
 def _bid_fingerprint(kind, it, lic, region):
@@ -93,7 +126,7 @@ def work_ok(title, kind, licenses=''):
         return goods
     if kind == '국방' and (service or goods):
         return True
-    if lic:
+    if lic and lic != '확인필요':
         if any(k in lic for k in ('토목건축공사업', '건축공사업', '토목공사업')):
             return False
         return '전기공사업' in lic or '기계설비' in lic or '기계가스설비' in lic
@@ -113,7 +146,6 @@ def area_of(values):
         return None
     if any('영월' in v for v in cleaned):
         return '강원특별자치도 영월군'
-    # 강원 내 타 시·군(홍천군, 춘천시, 원주시 등)이 명시되어 있으면 제외
     if any(any(sg in v for sg in GANGWON_OTHER_SIGUNGU) for v in cleaned):
         return '제외'
     if any(v.startswith('전국') or '제한없음' in squash(v) for v in cleaned):
@@ -171,14 +203,41 @@ def _review_notice_cached(it, ses, notice_cache, full_refresh=False):
 def g2b(m, count, full_refresh=False):
     seen_bids = _load_json(SEEN_BIDS_PATH)
     notice_cache = _load_json(NOTICE_CACHE_PATH)
+    area_snap_saved = _load_json(AREA_SNAP_PATH)
+    lic_snap_saved = _load_json(LIC_SNAP_PATH)
+    excel_areas, excel_lics = _load_excel_snapshots()
 
     areas, licenses = {}, {}
-    for r in bulk(m, 'getBidPblancListInfoPrtcptPsblRgn02', 40):
+    rgn_rows = bulk(m, 'getBidPblancListInfoPrtcptPsblRgn02', 40)
+    for r in rgn_rows:
         areas.setdefault(str(r.get('bidNtceNo')), set()).add(str(r.get('prtcptPsblRgnNm') or ''))
-    for r in bulk(m, 'getBidPblancListInfoLicenseLimit02', 40):
+
+    lic_rows = bulk(m, 'getBidPblancListInfoLicenseLimit02', 40)
+    for r in lic_rows:
         licenses.setdefault(str(r.get('bidNtceNo')), set()).update(
             str(r.get(k)) for k in ('lcnsLmtNm', 'permsnIndstrytyList') if r.get(k)
         )
+
+    # 429 등으로 지역/업종 API가 비었을 때 스냅샷·엑셀 캐시 복구
+    if not areas:
+        for bno, vals in area_snap_saved.items():
+            areas[bno] = set(vals or ())
+        for bno, vals in excel_areas.items():
+            areas.setdefault(bno, set()).update(vals)
+        if areas:
+            count['지역 캐시 복구'] += len(areas)
+    else:
+        _save_json(AREA_SNAP_PATH, {k: sorted(v) for k, v in areas.items() if v})
+
+    if not licenses:
+        for bno, vals in lic_snap_saved.items():
+            licenses[bno] = set(vals or ())
+        for bno, vals in excel_lics.items():
+            licenses.setdefault(bno, set()).update(vals)
+        if licenses:
+            count['업종 캐시 복구'] += len(licenses)
+    else:
+        _save_json(LIC_SNAP_PATH, {k: sorted(v) for k, v in licenses.items() if v})
 
     found, basis, seen = [], {}, set()
     skipped_cached = 0
@@ -187,7 +246,8 @@ def g2b(m, count, full_refresh=False):
             bno = str(it.get('bidNtceNo') or '')
             ord_no = str(it.get('bidNtceOrd') or '00')
             dedup_key = f'{bno}-{ord_no}'
-            lic = ', '.join(sorted(licenses.get(bno, ())))
+            lic_vals = sorted(licenses.get(bno, ()))
+            lic = ', '.join(lic_vals)
             if (
                 not bno
                 or dedup_key in seen
@@ -200,24 +260,33 @@ def g2b(m, count, full_refresh=False):
             if sidam(it):
                 count['시담 제외'] += 1
                 continue
+
+            inst_nm = it.get('dminsttNm') or it.get('ntceInsttNm') or ''
             region = area_of(areas.get(bno, ()))
             if region == '제외':
                 count['타지역 제외(API)'] += 1
                 continue
-            inst_nm = it.get('dminsttNm') or it.get('ntceInsttNm') or ''
             if region != '강원특별자치도 영월군' and _has_non_gangwon_site(it.get('bidNtceNm'), inst_nm):
                 count['타지역 제외(명칭)'] += 1
                 continue
 
-            fp = _bid_fingerprint(kind, it, lic, region)
+            # 이전 캐시에 타지역으로 기록된 공고는 재차단
             prev = seen_bids.get(dedup_key)
-            if not full_refresh and prev and prev.get('fp') == fp and prev.get('row') is not None:
+            if prev and prev.get('row') == '__SKIP_NO__':
+                count['타지역 제외(캐시)'] += 1
+                continue
+
+            fp = _bid_fingerprint(kind, it, lic, region)
+            if not full_refresh and prev and prev.get('fp') == fp and isinstance(prev.get('row'), dict):
+                cached_row = dict(prev.get('row'))
+                cached_reg = str(cached_row.get('지역') or '')
+                if _has_non_gangwon_site(cached_row.get('공고명'), cached_row.get('수요기관')) and '영월' not in cached_reg:
+                    count['타지역 제외(캐시행)'] += 1
+                    continue
+                if cached_row.get('업종제한') == '확인 필요' and lic:
+                    cached_row['업종제한'] = lic[:150]
                 skipped_cached += 1
-                cached_row = prev.get('row')
-                if cached_row == '__SKIP_NO__':
-                    count['타지역 제외(공고서)'] += 1
-                elif isinstance(cached_row, dict):
-                    found.append((kind, it, lic, region, cached_row))
+                found.append((kind, it, lic, region, cached_row))
                 continue
 
             found.append((kind, it, lic, region, None))
@@ -270,12 +339,13 @@ def g2b(m, count, full_refresh=False):
             number(b.get(k))
             for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm')
         )
+        lic_display = lic[:150] if lic else ('기계설비·가스공사업(추정)' if '기계설비' in str(it.get('bidNtceNm') or '') else ('전기공사업(추정)' if '전기공사' in str(it.get('bidNtceNm') or '') else '확인 필요'))
         r_obj = row(
             kind,
             bno,
             it.get('bidNtceNm'),
             it.get('dminsttNm') or it.get('ntceInsttNm'),
-            lic,
+            lic_display,
             region,
             amount,
             rate,
@@ -488,7 +558,7 @@ def d2b(m, count, full_refresh=False):
                 row(
                     '국방', bno, title,
                     first(full, 'ornt', 'orntNm') or '국방부',
-                    lic_raw, region,
+                    lic_raw or '국방전자조달 확인', region,
                     number(first(full, 'baseAmnt', 'bsicExpt', 'budgetAmount')),
                     number(full.get('scsbidLwltRt')) or 87.745,
                     0.0, close, url or d2b_search_url(m, bno, title),
@@ -502,7 +572,6 @@ def collect(m, full_refresh=False):
     count = Counter()
     UNVERIFIED.clear()
     rows = g2b(m, count, full_refresh=full_refresh) + d2b(m, count, full_refresh=full_refresh)
-    # 미확인 목록 중복 제거
     dedup_unv = []
     seen_unv = set()
     for item in UNVERIFIED:
