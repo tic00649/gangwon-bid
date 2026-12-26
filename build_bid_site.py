@@ -549,7 +549,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
             '추천내역': str(x.get('추천내역') or ''),
             '적중결과': str(x.get('적중결과') or ''),
         }
-        for x in (results or [])[:200]
+        for x in (results or [])[:1500]
     ]
     history_json = json.dumps(compact_history, ensure_ascii=False).replace('</', '<\/')
     banner_json = json.dumps(rec_banner, ensure_ascii=False).replace('</', '<\/')
@@ -589,6 +589,19 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 <script>
 const OPENING_HISTORY = {history_json};
 const REC_BANNER = {banner_json};
+function normAgency(name) {{
+  return String(name || '').replace(/\s+/g, '').toLowerCase();
+}}
+function parseRateNum(v) {{
+  const n = parseFloat(String(v ?? '').replace(/[,%]/g, '').trim());
+  return Number.isFinite(n) && n >= 80 && n <= 120 ? n : null;
+}}
+function medianNum(arr) {{
+  if (!arr.length) return null;
+  const s = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}}
 function downloadReasonExcel(btn) {{
   const tr = btn.closest('tr');
   if (!tr) return;
@@ -598,12 +611,28 @@ function downloadReasonExcel(btn) {{
     '<Row>' + row.map(v => `<Cell><Data ss:Type="String">${{esc(v)}}</Data></Cell>`).join('') + '</Row>'
   ).join('');
 
-  const bidHeaders = ['구분','공고번호','공고명','수요기관','업종제한','지역','기초금액','하한율','A값','마감일시','링크','추론근거','1순위추천사정율','1순위추천투찰가','공고서확인','적격심사'];
+  const bt = btn.dataset.bt || '';
+  const instRaw = btn.dataset.inst || tds[3]?.textContent.trim() || '';
+  const instNorm = normAgency(instRaw);
+  const reason = btn.dataset.reason || tds[11]?.textContent.trim() || '기본값';
+
+  // 사정율 추론에 사용된 '동일 발주처(수요기관)' 이력만 추출 (타 발주처 섞지 않음)
+  const sameAgencyType = OPENING_HISTORY.filter(x => normAgency(x.수요기관) === instNorm && (!bt || x.구분 === bt));
+  const sameAgencyAll = sameAgencyType.length ? sameAgencyType : OPENING_HISTORY.filter(x => normAgency(x.수요기관) === instNorm);
+  const matchedRows = sameAgencyAll.slice(0, 100);
+
+  const rates = matchedRows.map(x => parseRateNum(x.사정율)).filter(n => n !== null);
+  const medRate = medianNum(rates);
+  const avgRate = rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : null;
+  const minRate = rates.length ? Math.min(...rates) : null;
+  const maxRate = rates.length ? Math.max(...rates) : null;
+
+  const bidHeaders = ['구분','공고번호','공고명','수요기관','업종제한','지역','기초금액','하한율','A값','마감일시','링크','추론근거','동일발주처_개찰건수','1순위추천사정율','1순위추천투찰가','공고서확인','적격심사'];
   const bidVals = [
     tds[0]?.textContent.trim() || '',
     tds[1]?.textContent.trim() || '',
     (tds[2]?.childNodes[0]?.textContent || tds[2]?.textContent || '').trim(),
-    tds[3]?.textContent.trim() || '',
+    instRaw,
     tds[4]?.textContent.trim() || '',
     tds[5]?.textContent.trim() || '',
     tds[6]?.textContent.trim() || '',
@@ -611,47 +640,40 @@ function downloadReasonExcel(btn) {{
     tds[8]?.textContent.trim() || '',
     (tds[9]?.textContent || '').replace(/최단마감/g, '').trim(),
     tds[10]?.querySelector('a')?.href || '',
-    btn.dataset.reason || tds[11]?.textContent.trim() || '',
+    reason,
+    String(matchedRows.length),
     btn.dataset.recRate || '-',
     btn.dataset.recAmt || '-',
     tds[12]?.textContent.trim() || '',
     tds[13]?.textContent.trim() || '',
   ];
 
-  const bt = btn.dataset.bt || '';
-  const instNorm = (btn.dataset.inst || '').replace(/\s+/g, '').toLowerCase();
-  const tableRows = Array.from(document.querySelectorAll('#openingResultsTable tbody tr')).map(r => {{
-    const c = Array.from(r.children).map(td => td.textContent.trim());
-    return {{
-      개찰일시: c[0] || '', 구분: c[1] || '', 공고명: c[2] || '', 수요기관: c[3] || '',
-      기초금액: c[4] || '', 개찰예정가격: c[5] || '', 사정율: c[6] || '',
-      추천내역: c[7] || '', 근접도: c[8] || '', 적중결과: c[9] || '',
-    }};
-  }});
-  const histSource = OPENING_HISTORY.length ? OPENING_HISTORY : tableRows;
-  const sameAgency = histSource.filter(x => (x.수요기관 || '').replace(/\s+/g, '').toLowerCase() === instNorm);
-  const sameType = histSource.filter(x => x.구분 === bt);
-  const histRows = (sameAgency.length ? sameAgency : (sameType.length ? sameType : histSource)).slice(0, 50);
-
   const histHeaders = ['개찰일시','구분','공고명','수요기관','기초금액','개찰예정가격','사정율','추천내역','적중결과'];
-  const histXml = [histHeaders, ...histRows.map(x => histHeaders.map(h => x[h] ?? ''))];
+  const histRows = matchedRows.length
+    ? matchedRows.map(x => histHeaders.map(h => x[h] ?? ''))
+    : [['-', bt, '동일 발주처 과거 개찰이력 없음', instRaw, '-', '-', '-', reason, '공종/전체 기준 추론 적용']];
+  const histXml = [histHeaders, ...histRows];
 
   const summaryRows = [
     ['항목', '내용'],
     ['공고번호', btn.dataset.bno || ''],
-    ['추론근거', btn.dataset.reason || ''],
+    ['수요기관(발주처)', instRaw],
+    ['구분', bt],
+    ['추론근거', reason],
+    ['동일발주처 개찰이력 건수', matchedRows.length ? `${{matchedRows.length}}건` : '0건 (타 발주처 이력 미포함)'],
+    ['동일발주처 사정율 중앙값', medRate !== null ? `${{medRate.toFixed(4)}}%` : '-'],
+    ['동일발주처 사정율 평균', avgRate !== null ? `${{avgRate.toFixed(4)}}%` : '-'],
+    ['동일발주처 사정율 최소/최대', (minRate !== null && maxRate !== null) ? `${{minRate.toFixed(4)}}% ~ ${{maxRate.toFixed(4)}}%` : '-'],
     ['1순위 추천 사정율', btn.dataset.recRate || '-'],
     ['1순위 추천 투찰가', btn.dataset.recAmt || '-'],
-    ['공종별 사정율 추론 기준', REC_BANNER],
-    ['동일기관 과거 개찰 건수', String(sameAgency.length)],
-    ['동일구분 과거 개찰 건수', String(sameType.length)],
+    ['전체 공종별 사정율 추론 기준(참고)', REC_BANNER],
     ['산출식', '예정가격 = 기초금액 × (추천사정율/100), A값 반영 시 A값 + (예정가격 - A값) × (하한율/100)'],
   ];
 
   const xls = `<?xml version="1.0"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ xmlns:ss="urn:schemas-microsoft-com:spreadsheet">
  <Worksheet ss:Name="공고정보">
   <Table>${{toRowsXml([bidHeaders, bidVals])}}</Table>
  </Worksheet>
