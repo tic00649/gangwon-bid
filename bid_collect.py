@@ -21,6 +21,10 @@ OTHER_REGION_MARKERS = (
     '경기', '충북', '충남', '전북', '전남', '경북', '경남', '제주',
     '전남광주통합특별시',
 )
+GANGWON_OTHER_SIGUNGU = (
+    '춘천시', '원주시', '강릉시', '동해시', '태백시', '속초시', '삼척시',
+    '홍천군', '횡성군', '평창군', '정선군', '철원군', '화천군', '양구군', '인제군', '고성군', '양양군',
+)
 
 CACHE_DIR = Path('.cache')
 SEEN_BIDS_PATH = CACHE_DIR / 'seen_bids.json'
@@ -77,7 +81,6 @@ def _d2b_key(bno, cno, close):
     return f'{bno}|{cno}|{close}'
 
 
-# 1. 업무: 공사-전기공사·기계설비 / 용역-전기안전관리대행 / 물품-자동제어·계측제어
 def work_ok(title, kind, licenses=''):
     t, lic = squash(title), squash(licenses)
     if '기술지도' in t or '소방' in t:
@@ -97,30 +100,38 @@ def work_ok(title, kind, licenses=''):
     return '전기공사' in t or '기계설비' in t
 
 
-# 2. 지역: 강원특별자치도 전체 또는 영월군만. 타지역만 있으면 '제외'
+def _clean_area_val(v):
+    s = re.sub(r'\[\d+\]', '', str(v or '')).strip()
+    s = re.sub(r'\s+', ' ', s)
+    return s
+
+
 def area_of(values):
-    values = [v.strip() for v in values if v and v.strip() and '공고서' not in v and '참조' not in v]
-    if not values:
+    cleaned = [_clean_area_val(v) for v in (values or ()) if v and str(v).strip() and '공고서' not in str(v) and '참조' not in str(v)]
+    cleaned = [v for v in cleaned if v]
+    if not cleaned:
         return None
-    if any('영월' in v for v in values):
+    if any('영월' in v for v in cleaned):
         return '강원특별자치도 영월군'
-    if any(v in COMPANY_AREAS or v.startswith('강원') for v in values):
-        return '강원특별자치도'
-    if any(v.startswith('전국') or '제한없음' in squash(v) for v in values):
-        return '전국'
-    if any(marker in v for v in values for marker in OTHER_REGION_MARKERS):
+    # 강원 내 타 시·군(홍천군, 춘천시, 원주시 등)이 명시되어 있으면 제외
+    if any(any(sg in v for sg in GANGWON_OTHER_SIGUNGU) for v in cleaned):
         return '제외'
+    if any(v.startswith('전국') or '제한없음' in squash(v) for v in cleaned):
+        return '전국'
+    if any(marker in v for v in cleaned for marker in OTHER_REGION_MARKERS):
+        return '제외'
+    if any(v in COMPANY_AREAS or v.startswith('강원') for v in cleaned):
+        return '강원특별자치도(광역)'
     return '제외'
 
 
 def _has_non_gangwon_site(title, inst):
     text = f'{title or ""} {inst or ""}'
-    if '영월' in text or '강원' in text:
+    if '영월' in text:
         return False
     return any(marker in text for marker in OTHER_REGION_MARKERS)
 
 
-# 3. 시담 제외
 def sidam(d):
     return any('시담' in str(v) for k, v in d.items() if 'Url' not in k and 'chrg' not in k.lower())
 
@@ -372,11 +383,15 @@ def _extract_area_from_html(html_text):
         cleaned,
     )
     if hit:
-        vals = re.findall(r'([가-힣][가-힣 ]*?)\s*\[\d+\]', hit.group(1))
+        vals = re.findall(r'([가-힣][가-힣 ]*?(?:\s*\[\d+\])?)', hit.group(1))
+        vals = [v.strip() for v in vals if v.strip()]
         reg = area_of(vals)
         if reg:
             return reg
-    for kw in ('강원특별자치도 영월군', '영월군', '강원특별자치도', '강원도', '전국'):
+    for sg in ('강원특별자치도 영월군', '영월군', *GANGWON_OTHER_SIGUNGU):
+        if sg in cleaned:
+            return area_of([sg])
+    for kw in ('강원특별자치도', '강원도', '전국'):
         if kw in cleaned:
             return area_of([kw])
     return None
@@ -450,7 +465,8 @@ def d2b(m, count, full_refresh=False):
             except Exception as ex:
                 print('국방 상세 실패', bno, type(ex).__name__, flush=True)
             full = {**d, **{k: v for k, v in det.items() if v}}
-            if sidam(full) or not work_ok(title, '국방', full.get('lcnsLmttList', '')):
+            lic_raw = first(full, 'lcnsLmttList', 'indstrytyNm', 'prcureKindsNm')
+            if sidam(full) or not work_ok(title, '국방', lic_raw):
                 continue
             url = d2b_link(m, full, 'Ntat' in name)
             cache_key = _d2b_key(bno, cno, close_raw)
@@ -472,7 +488,7 @@ def d2b(m, count, full_refresh=False):
                 row(
                     '국방', bno, title,
                     first(full, 'ornt', 'orntNm') or '국방부',
-                    full.get('lcnsLmttList', ''), region,
+                    lic_raw, region,
                     number(first(full, 'baseAmnt', 'bsicExpt', 'budgetAmount')),
                     number(full.get('scsbidLwltRt')) or 87.745,
                     0.0, close, url or d2b_search_url(m, bno, title),
@@ -486,6 +502,15 @@ def collect(m, full_refresh=False):
     count = Counter()
     UNVERIFIED.clear()
     rows = g2b(m, count, full_refresh=full_refresh) + d2b(m, count, full_refresh=full_refresh)
+    # 미확인 목록 중복 제거
+    dedup_unv = []
+    seen_unv = set()
+    for item in UNVERIFIED:
+        k = (item[0], item[1], item[3])
+        if k not in seen_unv:
+            seen_unv.add(k)
+            dedup_unv.append(item)
+    UNVERIFIED[:] = dedup_unv
     print('표시', len(rows), '| 국방', sum(r['구분'] == '국방' for r in rows), '| 미확인', len(UNVERIFIED), '|', dict(count), flush=True)
     df = pd.DataFrame(rows)
     if df.empty:
