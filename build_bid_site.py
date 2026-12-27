@@ -699,22 +699,26 @@ function downloadReasonExcel(btn) {{
 </html>"""
 
 
-def _load_fallback_df_from_excel(path='latest_bid_report.xlsx'):
-    if not os.path.exists(path):
-        return pd.DataFrame()
-    wb = load_workbook(path, read_only=True, data_only=True)
+def write_failure_notice(failed, path='index.html'):
+    now = datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')
     try:
-        if '오늘의_입찰공고' not in wb.sheetnames:
-            return pd.DataFrame()
-        ws = wb['오늘의_입찰공고']
-        rows = list(ws.iter_rows(values_only=True))
-        if not rows:
-            return pd.DataFrame()
-        headers = [str(h or '') for h in rows[0]]
-        data = [dict(zip(headers, r)) for r in rows[1:] if any(r)]
-        return pd.DataFrame(data)
-    finally:
-        wb.close()
+        with open(path, encoding='utf-8') as f:
+            page = f.read()
+    except OSError:
+        page = ''
+    page = re.sub(r'(?s)<!--fail-->.*?<!--/fail-->', '', page)
+    good = '<body' in page and '기존 엑셀 공고 데이터' not in page and 'data-failed-only' not in page
+    updated = re.search(r'마지막 업데이트: ([\d\- :]+KST)', page)
+    last = f'아래는 {updated.group(1)}에 만든 마지막 정상 화면입니다. 마감이 지난 공고가 있을 수 있습니다.' if good and updated else '표시할 정상 화면이 없습니다.'
+    banner = ('<!--fail--><div role="alert" style="margin:12px;padding:14px;border:3px solid #b91c1c;background:#fee2e2;color:#7f1d1d;font-weight:bold">'
+              f'{now} 공고 수집에 실패했습니다. {last}</div><!--/fail-->')
+    if good:
+        page = re.sub(r'(<body[^>]*>)', lambda m: m.group(1) + banner, page, count=1)
+    else:
+        page = f'<!doctype html><html lang="ko"><meta charset="utf-8"><title>수집 실패</title><body data-failed-only>{banner}</body></html>'
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(page)
+    print('수집 실패 안내를 기록했습니다:', ', '.join(failed), flush=True)
 
 
 def main():
@@ -737,16 +741,9 @@ def main():
         for name in fatal_failed:
             print('실패한 API:', name, '|', DIAG.get(name, {}).get('오류') or '목록이 잘렸거나 오류 내용 없음', flush=True)
         if df is None or df.empty:
-            fallback_df = _load_fallback_df_from_excel()
-            if fallback_df is not None and not fallback_df.empty:
-                df = fallback_df
-                partial_warning = '외부 API 접속 시간초과(ConnectTimeout)로 기존 엑셀 공고 데이터를 보존 표시합니다.'
-                print('경고: API 전면 실패로 latest_bid_report.xlsx 폴백 사용', flush=True)
-            elif os.path.exists('index.html'):
-                print('경고: API 전면 실패 및 폴백 엑셀 없음 -> 기존 index.html 유지', flush=True)
-                return
-            else:
-                raise RuntimeError('나라장터 API 수집에 실패하여 index.html을 기존 버전으로 보존합니다.')
+            # 옛 엑셀 자료는 보여주지 않는다. 마지막 정상 화면에 실패 안내만 덧붙인다.
+            write_failure_notice(fatal_failed)
+            return
         else:
             partial_warning = f'일부 API 접속 오류로 부분 수집됨: {", ".join(fatal_failed)}'
 
