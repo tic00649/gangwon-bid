@@ -420,8 +420,26 @@ def d2b_search_url(m, bno, title=''):
 
 
 def d2b_link(m, d, nego):
+    """해당 공고 화면 주소. 필요한 값이 없으면 목록 화면."""
     no = first(d, 'pblancNo', 'bidPblancNo', 'dcsNo')
     title = first(d, 'cntrwkNm', 'bidNm', 'pblancNm', 'bidPblancNm', 'reprsntPrdlstNm')
+    order, cno = d.get('pblancOdr'), d.get('cntrwkNo')
+    org = d.get('orntCode') or re.sub(r'[^A-Z].*', '', no or '')
+    if nego:
+        day = re.sub(r'\D', '', first(d, 'ntatPlanDate', 'opengDt', 'prqudoPresentnClosDt'))[:8]
+        path = '/peb/openNego/openNegoPlanView.do'
+        p = {'dprt_code': org, 'anmt_numb': no, 'negn_degr': order, 'csrt_numb': cno,
+             'ordr_year': (cno or day)[:4], 'negn_pldt': day}
+        extra = {'pageDivs': 'E', 'list_url': '/peb/bid/announceList.do'}
+    else:
+        path = '/peb/bid/announceView.do'
+        p = {'dprt_code': org, 'anmt_divs': d.get('pblancSeCode'), 'anmt_numb': no, 'rqst_degr': order,
+             'dcsn_numb': cno, 'rqst_year': d.get('pblancYear')}
+        extra = {'lv1_divs': 'PEB', 'lv2Divs': '1', 'pageDivs': 'E1'}
+    if all(p.values()):
+        return f'{m.D2B_HOME}{path}?{urlencode({**p, **extra})}'
+    missing = ','.join(k for k, v in p.items() if not v)
+    print('국방 바로가기 불가', no, '없는 값:', missing, flush=True)
     return d2b_search_url(m, no, title)
 
 
