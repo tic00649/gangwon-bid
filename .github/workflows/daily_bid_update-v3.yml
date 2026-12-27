@@ -1,0 +1,58 @@
+name: Daily Gangwon Bid Briefing Update
+
+on:
+  schedule:
+    - cron: '0 22 * * *' # Daily at 07:00 KST
+  workflow_dispatch:
+    inputs:
+      full_refresh:
+        description: 'Ignore incremental caches and re-fetch notices'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gangwon-bid-update
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pandas openpyxl numpy pypdf olefile
+
+      - name: Run bid briefing generator
+        env:
+          G2B_SERVICE_KEY: ${{ secrets.G2B_SERVICE_KEY }}
+          FULL_REFRESH: ${{ inputs.full_refresh || 'false' }}
+          API_CONNECT_TIMEOUT: '8'
+          API_READ_TIMEOUT: '20'
+          API_MAX_RETRIES: '1'
+          API_FAST_FAIL_TIMEOUTS: '3'
+        run: python build_bid_site.py
+
+      - name: Commit and push generated files
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add index.html latest_bid_report.xlsx bid_history.json openings_history.json
+          if [ -d .cache ]; then
+            git add -f .cache/areas_snapshot.json .cache/licenses_snapshot.json .cache/d2b_area_cache.json 2>/dev/null || true
+          fi
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update daily bid briefing" && git pull --rebase origin main && git push)
