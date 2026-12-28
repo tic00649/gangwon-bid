@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlencode
 from openpyxl import load_workbook
 
 import logging
+import math
 import bid_collect
 logging.getLogger('pypdf').setLevel(logging.ERROR)
 
@@ -366,6 +367,16 @@ def recommendation_rate_for(bid_type, history, as_of_date, institution=''):
     return DEFAULT_RECOMMENDATION_RATE, '기본값', 0
 
 
+def floor_bid(base, rate, lower_rate, a_value):
+    """사정율 rate(%)일 때의 낙찰하한 금액. 1원이라도 모자라지 않게 올림."""
+    est = base * rate / 100.0
+    if a_value > 0 and est > a_value:
+        amount = a_value + (est - a_value) * lower_rate / 100.0
+    else:
+        amount = est * lower_rate / 100.0
+    return math.ceil(round(amount, 4))  # 부동소수 오차 제거 후 올림
+
+
 def build_daily_recommendations(today_df, existing_recommendations, history, as_of_date=None):
     as_of_date = as_of_date or NOW.date()
     recommendations = dict(existing_recommendations or {})
@@ -389,12 +400,12 @@ def build_daily_recommendations(today_df, existing_recommendations, history, as_
             rate, src, _ = recommendation_rate_for(bid_type, history, as_of_date, inst)
             sources_by_bid[bid_no] = src
             if base and base > 0:
-                est = base * rate / 100.0
-                if a_value > 0 and est > a_value:
-                    amount = a_value + (est - a_value) * lower_rate / 100.0
-                else:
-                    amount = est * lower_rate / 100.0
-                recommendations[bid_no] = {'rate': rate, 'amount': round(amount)}
+                rec = {'rate': rate, 'amount': floor_bid(base, rate, lower_rate, a_value)}
+                low, high = parse_api_number(row.get('범위하한')), parse_api_number(row.get('범위상한'))
+                if low is not None and high is not None and low < high:
+                    rec['range'] = (low, high, floor_bid(base, 100 + low, lower_rate, a_value),
+                                    floor_bid(base, 100 + high, lower_rate, a_value))
+                recommendations[bid_no] = rec
             else:
                 recommendations[bid_no] = {'rate': rate, 'amount': 0}
 
@@ -501,6 +512,10 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
             rec_rate = f'{float(rec["rate"]):.4f}%' if rec.get('rate') is not None else '-'
             rec_amt = f'{fmt_num(rec["amount"])}원' if rec.get('amount') is not None else '-'
             rec_inline = f'<span class="recommendation-inline">1순위 추천 {escape(rec_rate)} · {escape(rec_amt)}</span>'
+            rng = rec.get('range')
+            range_text = (f'예비가격 {rng[0]:+g}%~{rng[1]:+g}% 하한금액 {fmt_num(rng[2])}원 ~ {fmt_num(rng[3])}원'
+                          if rng else '예비가격 범위 확인 필요')
+            rec_inline += f'<div class="recommendation-range" style="font-size:12px;color:#64748b">{escape(range_text)}</div>'
             reason = sources_by_bid.get(bno) or '기본값'
             reason_cell = (
                 f'<div class="reason-box">'

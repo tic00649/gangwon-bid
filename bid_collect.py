@@ -327,6 +327,12 @@ def g2b(m, count, full_refresh=False):
         fp = _bid_fingerprint(kind, it, lic, region)
 
         if isinstance(cached_row, dict):
+            cached_row.pop('범위', None)
+            cb = basis.get(bno, {})
+            for key, field in (('범위하한', 'rsrvtnPrceRngBgnRate'), ('범위상한', 'rsrvtnPrceRngEndRate')):
+                value = rate_range(cb.get(field))
+                if value is not None:
+                    cached_row[key] = value
             rows.append(cached_row)
             continue
 
@@ -365,6 +371,8 @@ def g2b(m, count, full_refresh=False):
             it.get('bidClseDt'),
             url,
         )
+        r_obj['범위하한'] = rate_range(b.get('rsrvtnPrceRngBgnRate'))
+        r_obj['범위상한'] = rate_range(b.get('rsrvtnPrceRngEndRate'))
         rows.append(r_obj)
         seen_bids[dedup_key] = {'fp': fp, 'updated_at': now, 'row': r_obj}
 
@@ -376,6 +384,15 @@ def g2b(m, count, full_refresh=False):
     return rows
 
 
+def rate_range(v):
+    """'-3', '+2' 같은 예비가격 범위율. 값이 없거나 이상하면 None."""
+    try:
+        n = float(str(v).replace('%', '').strip())
+    except ValueError:
+        return None
+    return n if -10 <= n <= 10 else None
+
+
 def row(kind, bno, title, inst, lic, region, amount, rate, a_value, close, url):
     inst = str(inst or '')
     return {
@@ -385,7 +402,8 @@ def row(kind, bno, title, inst, lic, region, amount, rate, a_value, close, url):
         '수요기관': inst,
         '업종제한': lic[:150] or '확인 필요',
         '지역': region,
-        '범위': 3 if any(k in inst for k in ('시', '군', '구', '도', '교육청')) else 2,
+        '범위하한': None,  # 기초금액 조회의 예비가격범위율(%)
+        '범위상한': None,
         '기초금액': amount,
         '하한율': rate,
         'A값': a_value,
