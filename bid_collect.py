@@ -188,6 +188,72 @@ def bulk(m, op, pages):
     return out
 
 
+# 영월 지역 수요기관 코드(나라장터 기관별 조회 링크 기준)
+YEONGWOL_CODES = ('4271000', '4271026', '4271029', '4271030', '4271031', '4271032',
+                  '4271034', '4271035', '4271037', '4271038', '4271022')
+
+
+# 강원특별자치도 소속 수요기관 코드(653 + 아래 번호)
+GANGWON_CODES = tuple('6530' + n for n in (
+    '000 088 093 094 095 096 103 104 108 119 132 136 148 164 177 186 195 203 212 221 230 239 249 259 268 275 281 289 297 305 311 316 323 335 336 337 338 339 340 342 347 343 348 349 350 351 354 355 357 359 360 361 363 364 365 370 376 423').split())
+
+
+def gangwon_notices(m, suffix):
+    """강원특별자치도 공사 공고를 기관코드로 직접 조회(21일, 최대 4분)."""
+    if suffix != 'Cnstwk':
+        return []
+    before, out, start, done = set(m.FAILED), [], time.time(), 0
+    for code in GANGWON_CODES:
+        if time.time() - start > 240:
+            break
+        for s, e in m.get_ranges(21):
+            out += m.call_api(f'{m.URL_B}/getBidPblancListInfo{suffix}PPSSrch02',
+                              {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e, 'dminsttCd': code}, 3)
+        done += 1
+    failed = set(m.FAILED) - before
+    m.FAILED.clear()
+    m.FAILED.update(before)
+    out = [x for x in out if str(x.get('dminsttCd') or '') in GANGWON_CODES]
+    print(f'강원특별자치도 기관 조회: {len(out)}건, 기관 {done}/{len(GANGWON_CODES)}', '(일부 실패)' if failed else '', flush=True)
+    return out
+
+
+def yeongwol_notices(m, suffix):
+    """영월 수요기관 공고를 기관코드로 직접 조회(45일). 실패해도 갱신은 계속한다."""
+    before, out = set(m.FAILED), []
+    for code in YEONGWOL_CODES:
+        for s, e in m.get_ranges(45):
+            out += m.call_api(f'{m.URL_B}/getBidPblancListInfo{suffix}PPSSrch02',
+                              {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e, 'dminsttCd': code}, 3)
+    failed = set(m.FAILED) - before
+    m.FAILED.clear()
+    m.FAILED.update(before)
+    # 기관코드 조건이 무시된 응답이 섞이지 않게 한 번 더 확인
+    out = [x for x in out if str(x.get('dminsttCd') or '') in YEONGWOL_CODES]
+    print(f'영월 기관 조회 {suffix}: {len(out)}건', '(일부 실패)' if failed else '', flush=True)
+    return out
+
+
+GANGWON_DEMAND = tuple('117906 117907 117908 117909 117910 117911 117912 117913 117914 117915 117916 117917 117918 117919 117920 117921 117923 117924 117925 117926 117927 117928 117929 117930 117931 117932 117933 117934 117935 117936 117937 117938 117939 117942 117943 117944 117945 117946 117947 117948 123708 117949 123709 123710 123711 117950 118453 117951 117952 118365 118435 117953 117954 117955 117956 117957 119281 124818'.split())
+
+
+def yeongwol_links():
+    """영월 수요기관의 나라장터 공고 목록 바로가기"""
+    codes = '%2C'.join(sorted(YEONGWOL_CODES, key=lambda c: (c == '4271022', c)))
+    demand = '%2C'.join(f'IN01000001181{n}' for n in ('63', '66', '68', '69', '70', '73', '71', '74', '75', '76', '65'))
+    links = []
+    for label, area in (('공사', '%EC%A1%B0070004'), ('용역', '%EC%A1%B0070002+%EC%A1%B0070003'), ('물품', '%EC%A1%B0070001')):
+        url = ('https://www.g2b.go.kr/link/FIUA006_01/single/?untySrchSeCd=BK+BUK&rowCnt=&instCd=' + codes +
+               '&demaInstNm=&hghrkInstCd=&prcmBsneAreaCd=' + area +
+               '&prcmMthoSeCd=&frcpYn=N&laseYn=N&rsrvYn=N&chkInstCd=&urlSrchSeCd=instCd&demaInstCd=' + demand + '&prcmMaagSeCd=')
+        links.append(f'<a href="{escape(url)}" target="_blank" rel="noopener">영월 {label} 공고</a>')
+    gw = ('https://www.g2b.go.kr/link/FIUA006_01/single/?untySrchSeCd=BK+BUK&rowCnt=&instCd=' + '%2C'.join(GANGWON_CODES) +
+          '&demaInstNm=&hghrkInstCd=&prcmBsneAreaCd=%EC%A1%B0070004&prcmMthoSeCd=&frcpYn=N&laseYn=N&rsrvYn=N&chkInstCd=&urlSrchSeCd=instCd&demaInstCd='
+          + '%2C'.join(f'IN0100000{n}' for n in GANGWON_DEMAND) + '&prcmMaagSeCd=')
+    links.append(f'<a href="{escape(gw)}" target="_blank" rel="noopener">강원특별자치도 공사 공고</a>')
+    return '<p style="margin:12px 0">나라장터에서 직접 보기: ' + ' · '.join(links) + '</p>'
+
+
 def number(v):
     n = pd.to_numeric(v, errors='coerce')
     return float(n) if pd.notna(n) and n > 0 else 0.0
@@ -254,7 +320,8 @@ def g2b(m, count, full_refresh=False):
     found, basis, seen = [], {}, set()
     skipped_cached = 0
     for kind, suffix in (('공사', 'Cnstwk'), ('용역', 'Servc'), ('물품', 'Thng')):
-        for it in bulk(m, f'getBidPblancListInfo{suffix}02', 30):
+        local = yeongwol_notices(m, suffix) + gangwon_notices(m, suffix)  # 지정 기관 공고를 먼저 처리
+        for it in local + bulk(m, f'getBidPblancListInfo{suffix}02', 30):
             bno = str(it.get('bidNtceNo') or '')
             ord_no = str(it.get('bidNtceOrd') or '00')
             dedup_key = f'{bno}-{ord_no}'

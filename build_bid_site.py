@@ -334,7 +334,13 @@ def _norm_inst(name):
     return re.sub(r'\s+', '', str(name or '')).lower()
 
 
+def analysis_group(kind):
+    """분석에서는 용역과 물품을 한 범주로 본다."""
+    return '용역·물품' if kind in ('용역', '물품') else kind
+
+
 def recommendation_rate_for(bid_type, history, as_of_date, institution=''):
+    bid_type = analysis_group(bid_type)
     recent_start = as_of_date - timedelta(days=90)
     inst_norm = _norm_inst(institution)
     samples = []
@@ -344,7 +350,7 @@ def recommendation_rate_for(bid_type, history, as_of_date, institution=''):
         if rate is None or not 80 <= rate <= 120:
             continue
         day = opened_at.date() if opened_at else (as_of_date - timedelta(days=1))
-        kind = str(item.get('구분') or '')
+        kind = analysis_group(str(item.get('구분') or ''))
         inst = _norm_inst(item.get('수요기관') or '')
         samples.append((day, kind, inst, rate))
 
@@ -601,6 +607,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 <div class="rec-banner"><strong>공종별 사정율 추론 기준:</strong> {escape(rec_banner)}</div>
 {warn_html}
 <h2>오늘의 입찰공고</h2>
+{bid_collect.yeongwol_links()}
 {bid_collect.unverified_box()}
 {monte_carlo.SCRIPT}
 <table id="todayBidTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>
@@ -637,7 +644,7 @@ function downloadReasonExcel(btn) {{
   const reason = btn.dataset.reason || tds[11]?.textContent.trim() || '기본값';
 
   // 사정율 추론에 사용된 '동일 발주처(수요기관)' 이력만 추출 (타 발주처 섞지 않음)
-  const sameAgencyType = OPENING_HISTORY.filter(x => normAgency(x.수요기관) === instNorm && (!bt || x.구분 === bt));
+  const sameAgencyType = OPENING_HISTORY.filter(x => normAgency(x.수요기관) === instNorm && (!bt || x.구분 === bt || (['용역', '물품'].includes(bt) && ['용역', '물품'].includes(x.구분))));
   const sameAgencyAll = sameAgencyType.length ? sameAgencyType : OPENING_HISTORY.filter(x => normAgency(x.수요기관) === instNorm);
   const matchedRows = sameAgencyAll.slice(0, 100);
 

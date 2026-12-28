@@ -197,7 +197,9 @@
   function selectHistory(allHistory, notice) {
     const group = classifyWork(notice.title, notice.license);
     const matches = allHistory.filter(function (item) {
-      if (String(item['구분'] || '') !== notice.type || !parseNumber(item['사정율'])) return false;
+      // 용역과 물품은 한 범주로 분석
+      const kindGroup = function (k) { return k === '용역' || k === '물품' ? '용역·물품' : k; };
+      if (kindGroup(String(item['구분'] || '')) !== kindGroup(notice.type) || !parseNumber(item['사정율'])) return false;
       // 같은 발주처(수요기관)의 개찰 이력만 사용
       if (!normalize(notice.institution) || normalize(item['수요기관']) !== normalize(notice.institution)) return false;
       if (!group) return true;
