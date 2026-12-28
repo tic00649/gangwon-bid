@@ -9,6 +9,7 @@ from openpyxl import load_workbook
 import logging
 import math
 import bid_collect
+import monte_carlo
 logging.getLogger('pypdf').setLevel(logging.ERROR)
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
@@ -403,6 +404,7 @@ def build_daily_recommendations(today_df, existing_recommendations, history, as_
                 rec = {'rate': rate, 'amount': floor_bid(base, rate, lower_rate, a_value)}
                 low, high = parse_api_number(row.get('범위하한')), parse_api_number(row.get('범위상한'))
                 if low is not None and high is not None and low < high:
+                    rec['sim'] = (base, lower_rate, a_value, low, high)
                     rec['range'] = (low, high, floor_bid(base, 100 + low, lower_rate, a_value),
                                     floor_bid(base, 100 + high, lower_rate, a_value))
                 recommendations[bid_no] = rec
@@ -515,6 +517,8 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
             rng = rec.get('range')
             range_text = (f'예비가격 {rng[0]:+g}%~{rng[1]:+g}% 하한금액 {fmt_num(rng[2])}원 ~ {fmt_num(rng[3])}원'
                           if rng else '예비가격 범위 확인 필요')
+            if rec.get('sim'):
+                rec_inline += monte_carlo.button(*rec['sim'])
             rec_inline += f'<div class="recommendation-range" style="font-size:12px;color:#64748b">{escape(range_text)}</div>'
             reason = sources_by_bid.get(bno) or '기본값'
             reason_cell = (
@@ -598,6 +602,7 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 {warn_html}
 <h2>오늘의 입찰공고</h2>
 {bid_collect.unverified_box()}
+{monte_carlo.SCRIPT}
 <table id="todayBidTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>
 <h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}

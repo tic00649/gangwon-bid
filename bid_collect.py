@@ -379,6 +379,7 @@ def g2b(m, count, full_refresh=False):
     if skipped_cached:
         count['캐시 스킵(G2B)'] += skipped_cached
 
+    fill_ranges(m, rows)
     _save_json(SEEN_BIDS_PATH, seen_bids)
     _save_json(NOTICE_CACHE_PATH, notice_cache)
     return rows
@@ -391,6 +392,32 @@ def rate_range(v):
     except ValueError:
         return None
     return n if -10 <= n <= 10 else None
+
+
+def fill_ranges(m, rows):
+    """범위가 없는 공고는 공고번호로 기초금액을 다시 조회한다. 실패해도 갱신은 계속한다."""
+    suffix = {'공사': 'Cnstwk', '용역': 'Servc', '물품': 'Thng'}
+    before, todo, filled = set(m.FAILED), 0, 0
+    for r in rows:
+        if r['구분'] not in suffix or (r.get('범위하한') is not None and r.get('범위상한') is not None):
+            continue
+        todo += 1
+        found = m.call_api(f"{m.URL_B}/getBidPblancListInfo{suffix[r['구분']]}BsisAmount02",
+                           {'inqryDiv': '2', 'bidNtceNo': r['공고번호']}, 1)
+        b = next((x for x in reversed(found) if str(x.get('bidNtceNo')) == r['공고번호']), None)
+        if not b:
+            continue
+        low, high = rate_range(b.get('rsrvtnPrceRngBgnRate')), rate_range(b.get('rsrvtnPrceRngEndRate'))
+        if low is None or high is None:
+            continue
+        r['범위하한'], r['범위상한'] = low, high
+        if number(b.get('bssamt')):
+            r['기초금액'] = number(b.get('bssamt'))
+            r['A값'] = sum(number(b.get(k)) for k in ('sftyMngcst', 'sftyChckMngcst', 'rtrfundNon', 'mrfnHealthInsrprm', 'npnInsrprm', 'odsnLngtrmrcprInsrprm'))
+        filled += 1
+    m.FAILED.clear()
+    m.FAILED.update(before)
+    print(f'예비가격 범위 재조회 {todo}건, 확인 {filled}건', flush=True)
 
 
 def row(kind, bno, title, inst, lic, region, amount, rate, a_value, close, url):
