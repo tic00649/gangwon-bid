@@ -2,7 +2,7 @@ name: Daily Gangwon Bid Briefing Update
 
 on:
   schedule:
-    - cron: '0 22 * * *' # Daily at 07:00 KST
+    - cron: '17 19 * * *' # 04:17 KST (GitHub 예약은 늦어질 수 있음)
   workflow_dispatch:
 
 permissions:
