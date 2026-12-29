@@ -1,10 +1,11 @@
-"""Resilient API client snippet for 나라장터 / 조달청 endpoints.
+"""Resilient API helper for 나라장터 / 조달청 endpoints (run #140 fix).
 
-Fixes the #1 cause of the 45m ConnectTimeout hang in #139:
-- Short connect timeout (default 8s) separate from read timeout (default 20s)
-- Bounded retries (default 2) with jittered backoff
-- Per-endpoint circuit breaker so dead endpoints fail fast instead of looping for 45m
-- Overall run time-budget guard so GitHub Actions finishes cleanly before cancellation
+Root-level helper module for build_bid_site.py:
+- Separates connect timeout (default 6s) from read timeout (default 15s)
+- Caps retries per call (default 2) with jittered backoff
+- Trips per-endpoint CircuitBreaker on repeated ConnectTimeout / errors
+- Enforces a total execution time budget so GitHub Actions exits cleanly
+- Tracks endpoint failure counts for run summaries
 """
 
 from __future__ import annotations
@@ -18,44 +19,48 @@ from typing import Any, Callable, Dict, Optional
 
 @dataclass
 class CircuitBreaker:
-    threshold: int = 5
-    cooldown_seconds: float = 120.0
+    threshold: int = 4
+    cooldown_seconds: float = 180.0
     failures: int = 0
+    consecutive_failures: int = 0
+    total_failures: int = 0
     open_until: float = 0.0
 
     def allow_request(self) -> bool:
         if self.open_until <= 0:
             return True
         if time.monotonic() >= self.open_until:
-            # Half-open probe
             self.open_until = 0.0
-            self.failures = max(0, self.threshold - 1)
+            self.consecutive_failures = max(0, self.threshold - 1)
             return True
         return False
 
     def record_success(self) -> None:
         self.failures = 0
+        self.consecutive_failures = 0
         self.open_until = 0.0
 
     def record_failure(self) -> None:
         self.failures += 1
-        if self.failures >= self.threshold:
+        self.consecutive_failures += 1
+        self.total_failures += 1
+        if self.consecutive_failures >= self.threshold:
             self.open_until = time.monotonic() + self.cooldown_seconds
 
 
 @dataclass
 class ResilientFetcher:
-    connect_timeout: float = field(default_factory=lambda: float(os.getenv("API_CONNECT_TIMEOUT", "8")))
-    read_timeout: float = field(default_factory=lambda: float(os.getenv("API_READ_TIMEOUT", "20")))
+    connect_timeout: float = field(default_factory=lambda: float(os.getenv("API_CONNECT_TIMEOUT", "6")))
+    read_timeout: float = field(default_factory=lambda: float(os.getenv("API_READ_TIMEOUT", "15")))
     max_retries: int = field(default_factory=lambda: int(os.getenv("API_MAX_RETRIES", "2")))
     backoff_base: float = field(default_factory=lambda: float(os.getenv("API_RETRY_BACKOFF_BASE", "2")))
-    budget_seconds: float = field(default_factory=lambda: float(os.getenv("API_TOTAL_BUDGET_SECONDS", "1200")))
+    budget_seconds: float = field(default_factory=lambda: float(os.getenv("API_TOTAL_BUDGET_SECONDS", "1080")))
     breakers: Dict[str, CircuitBreaker] = field(default_factory=dict)
     start_time: float = field(default_factory=time.monotonic)
 
     def _breaker(self, key: str) -> CircuitBreaker:
-        threshold = int(os.getenv("API_CIRCUIT_BREAKER_THRESHOLD", "5"))
-        cooldown = float(os.getenv("API_CIRCUIT_BREAKER_COOLDOWN", "120"))
+        threshold = int(os.getenv("API_CIRCUIT_BREAKER_THRESHOLD", "4"))
+        cooldown = float(os.getenv("API_CIRCUIT_BREAKER_COOLDOWN", "180"))
         if key not in self.breakers:
             self.breakers[key] = CircuitBreaker(threshold=threshold, cooldown_seconds=cooldown)
         return self.breakers[key]
@@ -86,8 +91,8 @@ class ResilientFetcher:
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
                 breaker.record_failure()
-                if attempt < self.max_retries:
-                    sleep_s = min(30.0, self.backoff_base * (2 ** attempt)) + random.uniform(0, 1.0)
+                if attempt < self.max_retries and breaker.allow_request():
+                    sleep_s = min(20.0, self.backoff_base * (2 ** attempt)) + random.uniform(0, 0.8)
                     print(
                         f"API retry {endpoint} ({attempt + 1}/{self.max_retries}): "
                         f"{type(exc).__name__}, {sleep_s:.1f}s 대기"
@@ -95,5 +100,9 @@ class ResilientFetcher:
                     time.sleep(sleep_s)
                 else:
                     print(f"API fail {endpoint} {type(exc).__name__}: {exc}")
+                    break
 
         return fallback_value
+
+    def summary(self) -> Dict[str, int]:
+        return {k: v.total_failures for k, v in self.breakers.items() if v.total_failures > 0}
