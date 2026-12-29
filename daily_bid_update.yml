@@ -38,16 +38,17 @@ jobs:
         env:
           NARA_API_KEY: ${{ secrets.NARA_API_KEY }}
           DAPA_API_KEY: ${{ secrets.DAPA_API_KEY }}
-          API_CONNECT_TIMEOUT: '6'
-          API_READ_TIMEOUT: '15'
-          API_MAX_RETRIES: '2'
+          API_CONNECT_TIMEOUT: '5'
+          API_READ_TIMEOUT: '12'
+          API_MAX_RETRIES: '1'
           API_RETRY_BACKOFF_BASE: '2'
-          API_CIRCUIT_BREAKER_THRESHOLD: '4'
-          API_CIRCUIT_BREAKER_COOLDOWN: '180'
-          API_TOTAL_BUDGET_SECONDS: '1500'
+          API_CIRCUIT_BREAKER_THRESHOLD: '3'
+          API_CIRCUIT_BREAKER_COOLDOWN: '300'
+          API_MAX_CONSECUTIVE_ENDPOINT_FAILS: '6'
+          API_TOTAL_BUDGET_SECONDS: '1200'
           API_ALLOW_OFFLINE_FALLBACK: '1'
         run: |
-          timeout -k 20 35m python build_bid_site.py || EXIT_CODE=$?
+          timeout -k 20 25m python build_bid_site.py || EXIT_CODE=$?
           echo "Generator exit code: ${EXIT_CODE:-0}"
           if [ "${EXIT_CODE:-0}" -eq 124 ]; then
             echo "::warning::Generator hit soft timeout; continuing with partial/cached data if valid."
@@ -77,25 +78,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Sync with latest remote state first to prevent rebase conflicts on generated/cache JSON files
           git fetch origin main
           git checkout -B main origin/main || true
 
-          # Re-run generator only if needed, or apply generated files cleanly on top of origin/main
-          # Note: if build_bid_site.py already wrote files in workspace, keep tracked outputs and
-          # resolve .cache/* and rec_log.json deterministically in favor of latest generated state.
           git add -A
           if git diff --cached --quiet; then
             echo "No changes to commit."
             exit 0
           fi
 
-          # Abort any leftover rebase state just in case
           git rebase --abort 2>/dev/null || true
 
-          # Try fast-forward / rebase; if conflict occurs on cache/report/html files, prefer incoming (ours=generated)
           if ! git pull --rebase --autostash origin main; then
-            echo "::warning::Rebase conflict detected on generated/cache artifacts; resolving in favor of generated artifacts."
+            echo "::warning::Rebase conflict detected; resolving in favor of generated artifacts."
             for f in $(git diff --name-only --diff-filter=U); do
               git checkout --ours -- "$f" 2>/dev/null || true
               git add "$f"
@@ -105,7 +100,6 @@ jobs:
 
           git commit -m "chore: update daily bid briefing [skip ci]" || true
 
-          # Push with retry in case another run pushed concurrently
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then
               echo "Pushed successfully."
