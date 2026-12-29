@@ -10,6 +10,7 @@ import logging
 import math
 import bid_collect
 import monte_carlo
+import hit_tracker
 logging.getLogger('pypdf').setLevel(logging.ERROR)
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
@@ -420,6 +421,21 @@ def build_daily_recommendations(today_df, existing_recommendations, history, as_
     return recommendations, sources_by_bid, {'by_type': type_summary, 'history_count': len(history)}
 
 
+def fetch_opening_price(kind, bid_no):
+    """판정용 (개찰일시, 예정가격). 실패해도 갱신은 계속한다."""
+    if kind not in OPENING_ENDPOINTS:
+        return '', 0.0
+    before = set(FAILED)
+    rows = call_api(f'{URL_S}/{OPENING_ENDPOINTS[kind][1]}', {'inqryDiv': '2', 'bidNtceNo': bid_no}, 1)
+    FAILED.clear()
+    FAILED.update(before)
+    for row in reversed(rows):
+        price = parse_api_number(row.get('plnprc'))
+        if str(row.get('bidNtceNo')) == bid_no and price:
+            return row.get('rlOpengDt') or row.get('opengDt') or row.get('compnoRsrvtnPrceMkngDt'), price
+    return '', 0.0
+
+
 def result_proximity(item):
     try:
         actual_rate = float(item.get('사정율'))
@@ -484,7 +500,7 @@ def render_opening_results(results):
     return summary + fallback_note + f'<div class="table-scroll"><table id="openingResultsTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
 
 
-def build_html(today_df, recommendations=None, sources_by_bid=None, results=None, recommendation_info=None, updated_at=None, partial_warning=''):
+def build_html(today_df, recommendations=None, sources_by_bid=None, results=None, recommendation_info=None, updated_at=None, partial_warning='', rec_log=None):
     updated_at = updated_at or NOW
     sources_by_bid = sources_by_bid or {}
     headers = ['구분', '공고번호', '공고명', '수요기관', '업종제한', '지역', '기초금액', '하한율', 'A값', '마감일시', '링크', '추론근거', '공고서 확인', '적격심사']
@@ -561,7 +577,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
     summary_parts = [f'{k}: {v["rate"]:.4f}% ({v["source"]})' for k, v in by_type.items() if v.get('rate') is not None]
     rec_banner = ' · '.join(summary_parts) if summary_parts else '개찰이력 없음(기본값)'
     warn_html = f'<p class="fallback-note">{escape(partial_warning)}</p>' if partial_warning else ''
-    results_html = render_opening_results(results or [])
+    results_html = hit_tracker.render(rec_log or {})
     compact_history = [
         {
             '개찰일시': str(x.get('개찰일시') or ''),
@@ -790,7 +806,8 @@ def main():
             combined_results.append(item)
 
     updated_at = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
-    html = build_html(df, recommendations, sources_by_bid, combined_results, rec_info, updated_at, partial_warning=partial_warning)
+    rec_log = hit_tracker.update(df, recommendations, history, fetch_opening_price)
+    html = build_html(df, recommendations, sources_by_bid, combined_results, rec_info, updated_at, partial_warning=partial_warning, rec_log=rec_log)
     with open('index.html', 'w', encoding='utf-8') as f:
         f.write(html)
     print(f'Wrote index.html at {updated_at:%Y-%m-%d %H:%M} KST (history: {len(history)})', flush=True)
