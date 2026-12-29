@@ -91,6 +91,22 @@ def update(df, recommendations, history, fetch_price):
     return log
 
 
+def render_recent(history, limit=30):
+    """저장된 개찰자료 중 강원 발주처의 최근 개찰 결과."""
+    items = [h for h in history if str(h.get('수요기관') or '').startswith(('강원', '(주)강원랜드'))]
+    items.sort(key=lambda h: str(h.get('개찰일시') or ''), reverse=True)
+    latest = max((str(h.get('개찰일시') or '') for h in history), default='')[:10] or '없음'
+    cols = ''.join(f'<th>{c}</th>' for c in ('개찰일시', '구분', '공고명', '수요기관', '기초금액', '예정가격', '사정율'))
+    trs = ''.join(
+        f"<tr><td>{escape(str(h.get('개찰일시') or ''))}</td><td>{escape(str(h.get('구분') or ''))}</td>"
+        f"<td>{escape(str(h.get('공고명') or ''))}</td><td>{escape(str(h.get('수요기관') or ''))}</td>"
+        f"<td>{num(h.get('기초금액')):,.0f}</td><td>{num(h.get('개찰예정가격')):,.0f}</td>"
+        f"<td>{num(h.get('사정율')):.4f}%</td></tr>" for h in items[:limit])
+    trs = trs or '<tr><td colspan="7">표시할 개찰 결과가 없습니다.</td></tr>'
+    return (f'<section><h2>최근 개찰 결과 (강원)</h2><p>저장된 자료의 마지막 개찰일: {latest}</p>'
+            f'<div style="overflow-x:auto"><table class="bid-table"><tr>{cols}</tr>{trs}</table></div></section>')
+
+
 def render(log):
     done = sorted((e for e in log.values() if e.get('판정')), key=lambda e: e['개찰일시'], reverse=True)
     passed = sum(e['판정'] == '하한 통과' for e in done)

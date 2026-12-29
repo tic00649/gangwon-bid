@@ -577,7 +577,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
     summary_parts = [f'{k}: {v["rate"]:.4f}% ({v["source"]})' for k, v in by_type.items() if v.get('rate') is not None]
     rec_banner = ' · '.join(summary_parts) if summary_parts else '개찰이력 없음(기본값)'
     warn_html = f'<p class="fallback-note">{escape(partial_warning)}</p>' if partial_warning else ''
-    results_html = hit_tracker.render(rec_log or {})
+    results_html = hit_tracker.render_recent(results or []) + hit_tracker.render(rec_log or {})
     compact_history = [
         {
             '개찰일시': str(x.get('개찰일시') or ''),
@@ -627,7 +627,6 @@ body{{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:12px;backg
 {bid_collect.unverified_box()}
 {monte_carlo.SCRIPT}
 <table id="todayBidTable" class="bid-table"><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>
-<h2>최근 개찰 결과 및 추천 적중</h2>
 {results_html}
 <script>
 const OPENING_HISTORY = {history_json};
