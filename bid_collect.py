@@ -198,40 +198,53 @@ GANGWON_CODES = tuple('6530' + n for n in (
     '000 088 093 094 095 096 103 104 108 119 132 136 148 164 177 186 195 203 212 221 230 239 249 259 268 275 281 289 297 305 311 316 323 335 336 337 338 339 340 342 347 343 348 349 350 351 354 355 357 359 360 361 363 364 365 370 376 423').split())
 
 
-def gangwon_notices(m, suffix):
-    """강원특별자치도 공사 공고를 기관코드로 직접 조회(21일, 최대 4분)."""
-    if suffix != 'Cnstwk':
-        return []
-    before, out, start, done = set(m.FAILED), [], time.time(), 0
-    for code in GANGWON_CODES:
-        if time.time() - start > 240:
-            break
-        for s, e in m.get_ranges(21):
-            out += m.call_api(f'{m.URL_B}/getBidPblancListInfo{suffix}PPSSrch02',
-                              {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e, 'dminsttCd': code}, 3)
-        done += 1
-    failed = set(m.FAILED) - before
-    m.FAILED.clear()
-    m.FAILED.update(before)
-    out = [x for x in out if str(x.get('dminsttCd') or '') in GANGWON_CODES]
-    print(f'강원특별자치도 기관 조회: {len(out)}건, 기관 {done}/{len(GANGWON_CODES)}', '(일부 실패)' if failed else '', flush=True)
+INSTITUTION_BUDGET = 120  # 기관별 조회에 쓰는 총 시간(초)
+_inst = {'spent': 0.0, 'stopped': False}
+
+
+def institution_notices(m, suffix, codes, days, label):
+    """기관코드별 보충 조회. 재시도하지 않고, 실패가 한 번이라도 나면 이번 실행에서는 중단한다."""
+    out, done = [], 0
+    for code in codes:
+        for s, e in m.get_ranges(days):
+            if _inst['stopped'] or _inst['spent'] >= INSTITUTION_BUDGET:
+                break
+            start = time.time()
+            try:
+                r = m.SES.get(f'{m.URL_B}/getBidPblancListInfo{suffix}PPSSrch02', timeout=(5, 10),
+                              params={'serviceKey': m.KEY, 'pageNo': 1, 'numOfRows': 500, 'type': 'json',
+                                      'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e, 'dminsttCd': code})
+                if r.status_code != 200:
+                    raise RuntimeError(f'HTTP {r.status_code}')
+                resp = r.json().get('response') or {}
+                if str((resp.get('header') or {}).get('resultCode', '')) != '00':
+                    raise RuntimeError('API 오류 응답')
+                items = (resp.get('body') or {}).get('items') or []
+                if isinstance(items, dict):
+                    items = items.get('item') or [items]
+                if isinstance(items, dict):
+                    items = [items]
+                out += [x for x in items if str(x.get('dminsttCd') or '') in codes]
+            except Exception as ex:
+                # 요청 주소에 인증키가 있으므로 오류 내용 전체는 출력하지 않는다
+                _inst['stopped'] = True
+                print('기관 조회 중단:', str(ex) if isinstance(ex, RuntimeError) else type(ex).__name__, flush=True)
+            finally:
+                _inst['spent'] += time.time() - start
+        else:
+            done += 1
+    print(f'{label} 기관 조회 {suffix}: {len(out)}건, 기관 {done}/{len(codes)}', flush=True)
     return out
 
 
 def yeongwol_notices(m, suffix):
-    """영월 수요기관 공고를 기관코드로 직접 조회(45일). 실패해도 갱신은 계속한다."""
-    before, out = set(m.FAILED), []
-    for code in YEONGWOL_CODES:
-        for s, e in m.get_ranges(45):
-            out += m.call_api(f'{m.URL_B}/getBidPblancListInfo{suffix}PPSSrch02',
-                              {'inqryDiv': '1', 'inqryBgnDt': s, 'inqryEndDt': e, 'dminsttCd': code}, 3)
-    failed = set(m.FAILED) - before
-    m.FAILED.clear()
-    m.FAILED.update(before)
-    # 기관코드 조건이 무시된 응답이 섞이지 않게 한 번 더 확인
-    out = [x for x in out if str(x.get('dminsttCd') or '') in YEONGWOL_CODES]
-    print(f'영월 기관 조회 {suffix}: {len(out)}건', '(일부 실패)' if failed else '', flush=True)
-    return out
+    return institution_notices(m, suffix, YEONGWOL_CODES, 45, '영월')
+
+
+def gangwon_notices(m, suffix):
+    if suffix != 'Cnstwk':
+        return []
+    return institution_notices(m, suffix, GANGWON_CODES, 21, '강원특별자치도')
 
 
 GANGWON_DEMAND = tuple('117906 117907 117908 117909 117910 117911 117912 117913 117914 117915 117916 117917 117918 117919 117920 117921 117923 117924 117925 117926 117927 117928 117929 117930 117931 117932 117933 117934 117935 117936 117937 117938 117939 117942 117943 117944 117945 117946 117947 117948 123708 117949 123709 123710 123711 117950 118453 117951 117952 118365 118435 117953 117954 117955 117956 117957 119281 124818'.split())
@@ -678,6 +691,7 @@ def d2b(m, count, full_refresh=False):
 
 
 def collect(m, full_refresh=False):
+    _inst.update(spent=0.0, stopped=False)
     count = Counter()
     UNVERIFIED.clear()
     rows = g2b(m, count, full_refresh=full_refresh) + d2b(m, count, full_refresh=full_refresh)
