@@ -704,6 +704,9 @@ def collect(m, full_refresh=False):
             dedup_unv.append(item)
     UNVERIFIED[:] = dedup_unv
     print('표시', len(rows), '| 국방', sum(r['구분'] == '국방' for r in rows), '| 미확인', len(UNVERIFIED), '|', dict(count), flush=True)
+    for r in rows:
+        if not 50 <= float(r.get('하한율') or 0) <= 100:
+            r['하한율'] = 0.0
     df = pd.DataFrame(rows)
     if df.empty:
         return df

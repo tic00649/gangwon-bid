@@ -11,6 +11,7 @@ import math
 import bid_collect
 import monte_carlo
 import hit_tracker
+import openings
 logging.getLogger('pypdf').setLevel(logging.ERROR)
 
 KEY = unquote(os.environ.get('G2B_SERVICE_KEY', '')).strip()
@@ -534,7 +535,7 @@ def build_html(today_df, recommendations=None, sources_by_bid=None, results=None
                 url = d2b_fallback_url(bno, title)
             rec = (recommendations or {}).get(bno, {})
             rec_rate = f'{float(rec["rate"]):.4f}%' if rec.get('rate') is not None else '-'
-            rec_amt = f'{fmt_num(rec["amount"])}원' if rec.get('amount') is not None else '-'
+            rec_amt = f'{fmt_num(rec["amount"])}원' if rec.get('amount') else '산정 불가(공고문 확인)'
             rec_inline = f'<span class="recommendation-inline">1순위 추천 {escape(rec_rate)} · {escape(rec_amt)}</span>'
             rng = rec.get('range')
             range_text = (f'예비가격 {rng[0]:+g}%~{rng[1]:+g}% 하한금액 {fmt_num(rng[2])}원 ~ {fmt_num(rng[3])}원'
@@ -794,6 +795,7 @@ def main():
         msg = f'일부 부가 API 요청 제한으로 캐시/부분 데이터로 갱신됨: {details}'
         partial_warning = f'{partial_warning} | {msg}' if partial_warning else msg
 
+    history = openings.update(sys.modules[__name__], history)  # 개찰자료 수집(빠진 날짜 포함)
     recommendations, sources_by_bid, rec_info = build_daily_recommendations(df, excel_recs, history)
     combined_results = list(excel_results)
     for item in history:
