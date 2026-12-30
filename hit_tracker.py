@@ -117,7 +117,8 @@ def render(log):
     trs = ''.join(
         f"<tr><td>{e['개찰일시']}</td><td>{escape(str(e['구분']))}</td><td>{escape(str(e['공고명']))}</td>"
         f"<td>{escape(str(e['수요기관']))}</td><td>{e['추천금액']:,.0f}</td><td>{e['실제하한']:,.0f}</td>"
-        f"<td>{e['추천금액'] - e['실제하한']:+,.0f}</td><td>{e['판정']}</td></tr>" for e in done[:100])
+        f"<td>{e['추천금액'] - e['실제하한']:+,.0f}</td><td>{e['판정']}</td></tr>" for e in [e for e in done if e['판정'] == '하한 통과'][:100])
+    trs = trs or '<tr><td colspan="8">하한 통과 건이 아직 없습니다.</td></tr>'
     cols = ''.join(f'<th>{c}</th>' for c in ('개찰일시', '구분', '공고명', '수요기관', '추천금액', '실제 하한', '차액', '판정'))
-    return (f'<section>{head}<p><strong>판정 {len(done)}건 · 하한 통과 {passed}건 ({passed / len(done) * 100:.1f}%)</strong></p>{note}'
+    return (f'<section>{head}<p><strong>판정 {len(done)}건 · 하한 통과 {passed}건 ({passed / len(done) * 100:.1f}%) · 미달 {len(done) - passed}건</strong></p>{note}<p>표에는 하한 통과 건만 표시합니다.</p>'
             f'<div style="overflow-x:auto"><table><tr>{cols}</tr>{trs}</table></div></section>')
